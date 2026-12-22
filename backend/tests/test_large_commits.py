@@ -1,42 +1,10 @@
 """A huge commit must not tie up the server or overflow the AI prompt."""
 from unittest.mock import MagicMock
 
-import pytest
-
 import app as app_module
+from conftest import github_file
 
 URL = "https://github.com/o/r/commit/abc1234"
-
-
-def github_file(name="a.py", patch="@@ -1 +1 @@\n+x = 1"):
-    return MagicMock(filename=name, status="modified", additions=1, deletions=0, patch=patch)
-
-
-@pytest.fixture
-def commit(monkeypatch):
-    """The commit GitHub returns. Tests change its files and message."""
-    fake = MagicMock()
-    fake.get_repo.return_value.private = False
-    result = fake.get_repo.return_value.get_commit.return_value
-    result.sha = "abc1234def"
-    result.commit.message = "Fix it"
-    result.commit.author.name = "Ada"
-    result.files = [github_file()]
-    result.get_commit = fake.get_repo.return_value.get_commit
-    monkeypatch.setattr(app_module, "g", fake)
-    return result
-
-
-@pytest.fixture
-def prompts(monkeypatch):
-    sent = []
-
-    def ask(prompt, temperature):
-        sent.append(prompt)
-        return "PROBLEM: a\nTHINKING: b\nBUG_BEFORE: Yes c\nSTILL_RELEVANT: Yes d\nLESSON: e"
-
-    monkeypatch.setattr(app_module, "ask_groq", ask)
-    return sent
 
 
 def test_only_the_first_files_are_downloaded(commit):

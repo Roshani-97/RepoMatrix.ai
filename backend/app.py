@@ -3,8 +3,10 @@ from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from github import Auth, Github, GithubException, RateLimitExceededException
+from collections import OrderedDict
 from dotenv import load_dotenv
-from groq import Groq, GroqError
+from groq import Groq, GroqError, RateLimitError
+from limits import RateLimitItemPerDay
 from tavily import TavilyClient
 from urllib.parse import urlparse
 from werkzeug.exceptions import HTTPException
@@ -13,6 +15,8 @@ import itertools
 import os
 import re
 import textwrap
+import threading
+import time
 import requests
 
 FRONTEND_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend")
@@ -53,18 +57,67 @@ if proxy_count:
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=proxy_count)
 
 # Counts live in memory, so they are only right with a single server process (see Procfile)
-# and start again when the server restarts.
+# and start again when the server restarts. On Render's free plan that includes waking up.
 limiter = Limiter(get_remote_address, app=app, storage_uri="memory://")
-
-# These endpoints spend Groq, Tavily or E2B credit. The daily total covers everyone together,
-# so the keys stay protected even if someone gets around the limit per visitor.
-daily_total = f"{int(os.getenv('DAILY_REQUEST_LIMIT') or 100)} per day"
 visitor_limit = limiter.shared_limit("5 per minute; 20 per day", scope="paid")
-total_limit = limiter.shared_limit(lambda: daily_total, scope="total", key_func=lambda: "everyone")
+
+# How much new work to do per day for all visitors together. The defaults fit the free plans:
+# Groq allows 100 requests a day and Tavily 1,000 searches a month (an analysis uses two).
+DAILY_LIMITS = {
+    "analysis": int(os.getenv("DAILY_ANALYSIS_LIMIT") or 15),
+    "guide": int(os.getenv("DAILY_GUIDE_LIMIT") or 30),
+    "run": int(os.getenv("DAILY_RUN_LIMIT") or 15),
+}
+DAILY_LIMIT_MESSAGE = ("This demo has reached its daily limit for new requests. "
+                       "Recently viewed results still work, or try again tomorrow.")
+
+
+def use_daily_allowance(kind):
+    """Count one piece of new work. Returns False if today's allowance is used up."""
+    limit = DAILY_LIMITS[kind]
+    return limit > 0 and limiter.limiter.hit(RateLimitItemPerDay(limit), "daily", kind)
+
+
+class RecentResults:
+    """Remembers results so that repeat requests cost nothing.
+
+    A commit never changes, so its analysis can be reused. Results still expire, because a
+    repository can be made private or deleted. This is lost when the server restarts.
+    """
+
+    def __init__(self, size, seconds):
+        self.size = size
+        self.seconds = seconds
+        self.items = OrderedDict()  # least recently used first
+        self.lock = threading.Lock()  # the server handles several requests at once
+
+    def get(self, key):
+        with self.lock:
+            saved_at, value = self.items.get(key, (0, None))
+            if value is None or time.monotonic() - saved_at > self.seconds:
+                self.items.pop(key, None)
+                return None
+            self.items.move_to_end(key)
+            return value
+
+    def put(self, key, value):
+        with self.lock:
+            self.items[key] = (time.monotonic(), value)
+            self.items.move_to_end(key)
+            if len(self.items) > self.size:
+                self.items.popitem(last=False)
+
+    def clear(self):
+        with self.lock:
+            self.items.clear()
+
+
+recent = RecentResults(size=50, seconds=24 * 60 * 60)
 
 # Seconds to wait for each external service, so a slow one cannot hold a request forever.
 HTTP_TIMEOUT = 15
 AI_TIMEOUT = 30
+AI_RETRIES = 1  # each retry counts towards the Groq quota
 
 # Anyone can submit a huge commit, so limit how much of one is loaded and sent to the AI.
 # Groq's free plan allows 8,000 tokens a minute, and one token is roughly 3 or 4 characters.
@@ -76,7 +129,7 @@ MAX_AI_DIFF_CHARS = 6_000
 # retry=None: by default PyGithub sleeps until a rate limit resets, which can take an hour.
 g = Github(auth=Auth.Token(github_token) if github_token else None, timeout=HTTP_TIMEOUT, retry=None)
 # Without a key these stay None, so the rest of the app still works.
-groq_client = Groq(api_key=groq_key, timeout=AI_TIMEOUT, max_retries=1) if groq_key else None
+groq_client = Groq(api_key=groq_key, timeout=AI_TIMEOUT, max_retries=AI_RETRIES) if groq_key else None
 tavily_client = TavilyClient(api_key=tavily_key) if tavily_key else None
 
 NOT_FOUND = "Not found. Check the URL, and note that private repositories are not supported."
@@ -118,6 +171,8 @@ def handle_unexpected_error(error):
         if error.status in (404, 422):
             return error_response(NOT_FOUND, 404)
         return error_response("GitHub is not responding properly. Please try again later.", 502)
+    if isinstance(error, RateLimitError):
+        return error_response("The AI service is busy right now. Please try again in a few minutes.", 503)
     if isinstance(error, GroqError):
         return error_response("The AI service is not available right now. Please try again later.", 502)
     if isinstance(error, requests.RequestException):
@@ -221,6 +276,12 @@ def clean_markdown(text):
     text = re.sub(r'#{1,6}\s+', '', text)
     text = re.sub(r'\n{3,}', '\n\n', text)
     return text.strip()
+
+
+def result_key(kind, url):
+    """Name a result so that different ways of writing one URL share it."""
+    host, parts = split_repo_url(url)
+    return kind, "/".join([host, *parts]).lower()
 
 
 def load_commit(url):
@@ -349,86 +410,57 @@ def parse_gitlab_commit(url):
     }
 
 
-def search_web_evidence(commit):
-    """Return related pages: [] if there are none, None if the search could not run."""
+def search_web(query, **options):
+    """Return Tavily results, or None if the search could not run. Each call costs one credit."""
     if not tavily_client:
         return None
     try:
-        commit_msg = commit['message'].split('\n')[0][:80]
-        repo = commit.get('repo', '')
-        filenames = [f['filename'].split('/')[-1] for f in commit['files_changed'][:2]]
-
-        queries = [
-            f"{repo} {commit_msg}",
-            f"github {commit_msg} fix issue",
-            f"{' '.join(filenames)} bug fix" if filenames else commit_msg
-        ]
-
-        all_results = []
-        seen_urls = set()
-        failures = 0
-
-        for query in queries[:2]:
-            try:
-                response = tavily_client.search(query=query, max_results=3, search_depth="basic", timeout=HTTP_TIMEOUT)
-                for r in response.get("results", []):
-                    url = r.get("url", "")
-                    if url not in seen_urls and url:
-                        seen_urls.add(url)
-                        source_type = "web"
-                        if "stackoverflow.com" in url: source_type = "stackoverflow"
-                        elif "github.com" in url: source_type = "github"
-                        elif "docs." in url or "documentation" in url.lower(): source_type = "docs"
-                        all_results.append({
-                            "title": r.get("title", "")[:80],
-                            "url": url,
-                            "snippet": r.get("content", "")[:150],
-                            "source_type": source_type
-                        })
-            except Exception:
-                app.logger.warning("Tavily search failed", exc_info=True)
-                failures += 1
-
-        return None if failures == 2 else all_results[:4]
+        response = tavily_client.search(query=query, max_results=5, search_depth="basic",
+                                        timeout=HTTP_TIMEOUT, **options)
+        return [r for r in response.get("results", []) if r.get("url")]
     except Exception:
-        app.logger.warning("Could not search the web for this commit", exc_info=True)
+        app.logger.warning("Tavily search failed", exc_info=True)
         return None
+
+
+def search_web_evidence(commit):
+    """Return related pages: [] if there are none, None if the search could not run."""
+    commit_msg = commit["message"].split("\n")[0][:80]
+    results = search_web(f"{commit['repo']} {commit_msg}")
+    if results is None:
+        return None
+
+    evidence = []
+    for r in results[:4]:
+        url = r["url"]
+        source_type = "web"
+        if "stackoverflow.com" in url: source_type = "stackoverflow"
+        elif "github.com" in url: source_type = "github"
+        elif "docs." in url or "documentation" in url.lower(): source_type = "docs"
+        evidence.append({
+            "title": (r.get("title") or "")[:80],
+            "url": url,
+            "snippet": (r.get("content") or "")[:150],
+            "source_type": source_type
+        })
+    return evidence
 
 
 def find_similar_patterns(commit):
     """Return similar code on GitHub: [] if there is none, None if the search could not run."""
-    if not tavily_client:
+    files = commit["files_changed"]
+    file_name = files[0]["filename"].split("/")[-1][:100] if files else ""
+    first_word = (commit["message"].split() or [""])[0][:40]
+    results = search_web(f"{file_name} {first_word} similar implementation", include_domains=["github.com"])
+    if results is None:
         return None
-    try:
-        filenames = [f['filename'].split('/')[-1] for f in commit['files_changed'][:2]]
-        file_name = filenames[0] if filenames else ""
-        search_queries = [
-            f"github {file_name} similar implementation pattern",
-            f"{file_name} {commit['message'].split()[0] if commit['message'] else ''} fix similar",
-        ]
-        results = []
-        seen_urls = set()
-        failures = 0
-        for query in search_queries[:2]:
-            try:
-                response = tavily_client.search(query=query, max_results=3, search_depth="basic", timeout=HTTP_TIMEOUT)
-                for r in response.get("results", []):
-                    url = r.get("url", "")
-                    if url not in seen_urls and "github.com" in url:
-                        seen_urls.add(url)
-                        results.append({
-                            "title": r.get("title", "")[:80],
-                            "url": url,
-                            "snippet": r.get("content", "")[:150],
-                            "repo": extract_repo_from_url(url)
-                        })
-            except Exception:
-                app.logger.warning("Tavily search failed", exc_info=True)
-                failures += 1
-        return None if failures == 2 else results[:4]
-    except Exception:
-        app.logger.warning("Could not search the web for this commit", exc_info=True)
-        return None
+
+    return [{
+        "title": (r.get("title") or "")[:80],
+        "url": r["url"],
+        "snippet": (r.get("content") or "")[:150],
+        "repo": extract_repo_from_url(r["url"])
+    } for r in results[:4]]
 
 
 def extract_repo_from_url(url):
@@ -481,6 +513,8 @@ def execute_code_proof(commit):
     snippets = extract_added_python(commit)
     if not snippets:
         return {"error": "This commit adds no Python code to run.", "available": False}
+    if not use_daily_allowance("run"):
+        return {"error": DAILY_LIMIT_MESSAGE, "available": False}
     try:
         from e2b_code_interpreter import Sandbox
         # This is untrusted code, so it gets no internet access and a short lifetime.
@@ -679,36 +713,58 @@ def frontend():
 # ── API Routes ──
 
 @app.route("/api/commit", methods=["POST"])
-@total_limit
 @visitor_limit
 def get_commit():
     data = read_json()
-    commit = load_commit(read_text(data, "url", "a commit URL"))
-
-    web_evidence = search_web_evidence(commit)
-    explanation = explain_with_groq(commit, web_evidence)
-    similar_patterns = find_similar_patterns(commit)
-
-    response_data = {
-        "success": True,
-        "commit": commit,
-        "explanation": explanation,
-        "web_evidence": web_evidence,
-        "similar_patterns": similar_patterns
-    }
+    url = read_text(data, "url", "a commit URL")
+    response_data = {"success": True, **analyze_commit(url)}
 
     if data.get("include_execution") is True:
-        response_data["execution"] = execute_code_proof(commit)
+        response_data["execution"] = run_commit_code(url)
 
     return jsonify(response_data)
 
 
+def analyze_commit(url):
+    key = result_key("analysis", url)
+    analysis = recent.get(key)
+    if analysis:
+        return analysis
+
+    commit = load_commit(url)
+    if not use_daily_allowance("analysis"):
+        raise UserError(DAILY_LIMIT_MESSAGE, 429)
+
+    web_evidence = search_web_evidence(commit)
+    analysis = {
+        "commit": commit,
+        "explanation": explain_with_groq(commit, web_evidence),
+        "web_evidence": web_evidence,
+        "similar_patterns": find_similar_patterns(commit)
+    }
+    # If a search failed, let the next request try it again.
+    searched = web_evidence is not None and analysis["similar_patterns"] is not None
+    if searched or not tavily_client:
+        recent.put(key, analysis)
+    return analysis
+
+
+def run_commit_code(url):
+    key = result_key("run", url)
+    execution = recent.get(key)
+    if not execution:
+        analysis = recent.get(result_key("analysis", url))
+        execution = execute_code_proof(analysis["commit"] if analysis else load_commit(url))
+        if execution["available"]:
+            recent.put(key, execution)
+    return execution
+
+
 @app.route("/api/execute", methods=["POST"])
-@total_limit
 @visitor_limit
 def execute_code():
-    commit = load_commit(read_text(read_json(), "url", "a commit URL"))
-    return jsonify({"success": True, "execution": execute_code_proof(commit)})
+    url = read_text(read_json(), "url", "a commit URL")
+    return jsonify({"success": True, "execution": run_commit_code(url)})
 
 
 # Words that suggest a commit is a real example of each concept.
@@ -723,7 +779,6 @@ CONCEPT_KEYWORDS = {
 
 
 @app.route("/api/git-guide", methods=["POST"])
-@total_limit
 @visitor_limit
 def git_guide():
     data = read_json()
@@ -737,6 +792,11 @@ def git_guide():
     # The concept goes into the AI prompt, so only accept the ones we offer.
     if concept not in CONCEPT_KEYWORDS:
         raise UserError("Please choose one of the listed concepts.")
+
+    key = ("guide", f"{parts[0]}/{parts[1]}".lower(), concept)
+    guide = recent.get(key)
+    if guide:
+        return jsonify(guide)
 
     repo = get_public_repo(parts[0], parts[1])
     search_terms = CONCEPT_KEYWORDS[concept]
@@ -756,14 +816,19 @@ def git_guide():
         count += 1
         if len(real_examples) >= 5: break
 
-    return jsonify({
+    if not use_daily_allowance("guide"):
+        raise UserError(DAILY_LIMIT_MESSAGE, 429)
+
+    guide = {
         "success": True,
         "concept": concept,
         "repo": f"{parts[0]}/{parts[1]}",
         "explanation_sections": get_git_guide_explanation(f"{parts[0]}/{parts[1]}", concept, real_examples),
         "real_examples": real_examples,
         "video": CONCEPT_VIDEOS.get(concept)
-    })
+    }
+    recent.put(key, guide)
+    return jsonify(guide)
 
 
 @app.route("/api/issues", methods=["GET"])

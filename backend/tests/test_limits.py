@@ -27,19 +27,6 @@ def test_visitors_do_not_affect_each_other(client):
     assert visit(client, ip="2.2.2.2").status_code == 400
 
 
-def test_a_daily_total_protects_the_keys_even_if_addresses_change(client, monkeypatch):
-    monkeypatch.setattr(app_module, "daily_total", "3 per day")
-    statuses = [visit(client, ip=f"1.1.1.{n}").status_code for n in range(4)]
-    assert statuses == [400, 400, 400, 429]
-
-
-def test_a_blocked_visitor_cannot_use_up_the_daily_total(client, monkeypatch):
-    monkeypatch.setattr(app_module, "daily_total", "10 per day")
-    for _ in range(30):
-        visit(client, ip="6.6.6.6")
-    assert visit(client, ip="2.2.2.2").status_code == 400
-
-
 def test_health_is_not_limited(client):
     assert all(client.get("/api/health").status_code == 200 for _ in range(40))
 
