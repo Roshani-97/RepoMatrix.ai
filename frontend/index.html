@@ -680,6 +680,12 @@
       border: 1px solid rgba(240, 128, 128, 0.25);
     }
 
+    .badge-unclear {
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text2);
+      border: 1px solid var(--border);
+    }
+
     .note {
       font-size: 12px;
       color: var(--text2);
@@ -1633,12 +1639,24 @@
       await analyzeCommit(true);
     }
 
+    // The AI is asked to start with yes or no. Anything else is unclear, not a no.
+    function answerBadge(answer, yesText, noText) {
+      if (/^yes\b/i.test(answer)) return `<span class="badge badge-yes">✓ ${yesText}</span>`;
+      if (/^no\b/i.test(answer))  return `<span class="badge badge-no">✗ ${noText}</span>`;
+      return '<span class="badge badge-unclear">? unclear</span>';
+    }
+
+    // The server sends null when a search could not run, and an empty list when it found nothing.
+    function noResults(list, message) {
+      return `<div class="no-data">${list ? message : 'Web search was not available, so this was not checked'}</div>`;
+    }
+
     // ── Render Commit Results ─────────────────────────────────────────
     function renderCommitResults(data) {
       const c        = data.commit;
       const e        = data.explanation;
-      const w        = data.web_evidence    || [];
-      const patterns = data.similar_patterns || [];
+      const w        = data.web_evidence;
+      const patterns = data.similar_patterns;
       const exec     = data.execution;
 
       // Files diff HTML
@@ -1665,16 +1683,11 @@
       }).join('');
 
       // Badges
-      const bugBadge = e.bug_before && e.bug_before.toLowerCase().startsWith('yes')
-        ? '<span class="badge badge-yes">✓ bug existed</span>'
-        : '<span class="badge badge-no">✗ no bug before</span>';
-
-      const relBadge = e.still_relevant && e.still_relevant.toLowerCase().startsWith('yes')
-        ? '<span class="badge badge-yes">✓ still relevant</span>'
-        : '<span class="badge badge-no">✗ outdated approach</span>';
+      const bugBadge = answerBadge(e.bug_before, 'bug existed', 'no bug before');
+      const relBadge = answerBadge(e.still_relevant, 'still relevant', 'outdated approach');
 
       // Web evidence HTML
-      const evHtml = w.length
+      const evHtml = w && w.length
         ? w.map(i => {
             const bc = i.source_type === 'github'      ? 'ev-gh'
                      : i.source_type === 'stackoverflow' ? 'ev-so'
@@ -1693,10 +1706,10 @@
                 </div>
               </a>`;
           }).join('')
-        : '<div class="no-data">No related discussions found for this commit</div>';
+        : noResults(w, 'No related discussions found for this commit');
 
       // Similar patterns HTML
-      const patHtml = patterns.length
+      const patHtml = patterns && patterns.length
         ? patterns.map(p => `
             <a class="pattern-item" href="${safeUrl(p.url)}" target="_blank" rel="noopener">
               <span class="pattern-badge pattern-gh">Similar</span>
@@ -1706,7 +1719,7 @@
                 <div class="pattern-repo">${escapeHtml(p.repo)}</div>
               </div>
             </a>`).join('')
-        : '<div class="no-data">No similar patterns found</div>';
+        : noResults(patterns, 'No similar patterns found');
 
       // Execution HTML
       let execHtml = '';

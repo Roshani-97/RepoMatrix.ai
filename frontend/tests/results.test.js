@@ -28,3 +28,29 @@ test('a shortened commit says so', async () => {
 test('a complete commit has no such notes', async () => {
   assert.doesNotMatch(await show(), /only part/i);
 });
+
+test('yes and no answers get matching badges', async () => {
+  const yes = await show();
+  assert.match(yes, /✓ bug existed/);
+  assert.match(yes, /✓ still relevant/);
+  const no = await show({ explanation: { ...explanation, bug_before: 'No, it is new.', still_relevant: 'no' } });
+  assert.match(no, /✗ no bug before/);
+  assert.match(no, /✗ outdated approach/);
+});
+
+test('a missing or unclear answer is not turned into a no', async () => {
+  for (const answer of ['', undefined, 'Not enough information.', 'Nothing suggests one.']) {
+    const html = await show({ explanation: { ...explanation, bug_before: answer, still_relevant: answer } });
+    assert.doesNotMatch(html, /no bug before|outdated approach|bug existed|✓ still relevant/);
+    assert.strictEqual(html.match(/\? unclear/g).length, 2);
+  }
+});
+
+test('a failed search is not reported as finding nothing', async () => {
+  const failed = await show({ web_evidence: null, similar_patterns: null });
+  assert.strictEqual(failed.match(/web search was not available/gi).length, 2);
+  assert.doesNotMatch(failed, /No related discussions found|No similar patterns found/);
+  const empty = await show();
+  assert.match(empty, /No related discussions found/);
+  assert.match(empty, /No similar patterns found/);
+});

@@ -64,3 +64,21 @@ def test_empty_answer_is_an_error_not_a_blank_result(groq):
     groq.return_value.choices[0].finish_reason = "length"
     with pytest.raises(ValueError, match="length"):
         app_module.ask_groq("why?", temperature=0.3)
+
+
+FULL_COMMIT = {
+    "message": "m", "author": "a", "date": "d", "repo": "o/r", "files_changed": [],
+    "total_additions": 0, "total_deletions": 0, "shortened": False,
+}
+
+
+def test_an_unreadable_answer_is_an_error_not_an_empty_analysis(groq, caplog):
+    groq.return_value.choices[0].message.content = "Sorry, I cannot help."
+    with pytest.raises(app_module.UserError) as error:
+        app_module.explain_with_groq(FULL_COMMIT, [])
+    assert error.value.status == 502
+    assert "Sorry" not in str(error.value)
+
+
+def test_an_analysis_works_without_web_evidence(groq):
+    assert app_module.explain_with_groq(FULL_COMMIT, None)["problem"] == "Pages were missing."

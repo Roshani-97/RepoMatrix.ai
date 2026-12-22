@@ -350,8 +350,9 @@ def parse_gitlab_commit(url):
 
 
 def search_web_evidence(commit):
+    """Return related pages: [] if there are none, None if the search could not run."""
     if not tavily_client:
-        return []
+        return None
     try:
         commit_msg = commit['message'].split('\n')[0][:80]
         repo = commit.get('repo', '')
@@ -365,6 +366,7 @@ def search_web_evidence(commit):
 
         all_results = []
         seen_urls = set()
+        failures = 0
 
         for query in queries[:2]:
             try:
@@ -385,16 +387,18 @@ def search_web_evidence(commit):
                         })
             except Exception:
                 app.logger.warning("Tavily search failed", exc_info=True)
+                failures += 1
 
-        return all_results[:4]
+        return None if failures == 2 else all_results[:4]
     except Exception:
         app.logger.warning("Could not search the web for this commit", exc_info=True)
-        return []
+        return None
 
 
 def find_similar_patterns(commit):
+    """Return similar code on GitHub: [] if there is none, None if the search could not run."""
     if not tavily_client:
-        return []
+        return None
     try:
         filenames = [f['filename'].split('/')[-1] for f in commit['files_changed'][:2]]
         file_name = filenames[0] if filenames else ""
@@ -404,6 +408,7 @@ def find_similar_patterns(commit):
         ]
         results = []
         seen_urls = set()
+        failures = 0
         for query in search_queries[:2]:
             try:
                 response = tavily_client.search(query=query, max_results=3, search_depth="basic", timeout=HTTP_TIMEOUT)
@@ -419,10 +424,11 @@ def find_similar_patterns(commit):
                         })
             except Exception:
                 app.logger.warning("Tavily search failed", exc_info=True)
-        return results[:4]
+                failures += 1
+        return None if failures == 2 else results[:4]
     except Exception:
         app.logger.warning("Could not search the web for this commit", exc_info=True)
-        return []
+        return None
 
 
 def extract_repo_from_url(url):
@@ -589,7 +595,11 @@ STILL_RELEVANT: (start with yes or no + 1 sentence: is this approach still valid
 
 LESSON: (1 sentence: what can a beginner developer learn from this commit?)"""
 
-    result = parse_explanation(ask_groq(prompt, temperature=0.3))
+    answer = ask_groq(prompt, temperature=0.3)
+    result = parse_explanation(answer)
+    if not any(result.values()):
+        app.logger.error("Could not read the AI answer: %.500r", answer)
+        raise UserError("The AI gave an answer we could not read. Please try again.", 502)
     result["model"] = f"{groq_model} via Groq"
     result["partial"] = partial
     return result

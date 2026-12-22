@@ -98,16 +98,25 @@ def test_missing_groq_key_is_explained(monkeypatch):
     assert error.value.status == 503
 
 
-def test_missing_or_failing_tavily_still_gives_an_explanation(monkeypatch, caplog):
-    commit = {"message": "Fix it", "repo": "o/r", "files_changed": [{"filename": "a.py"}]}
+COMMIT = {"message": "Fix it", "repo": "o/r", "files_changed": [{"filename": "a.py"}]}
+
+
+@pytest.mark.parametrize("search", ["search_web_evidence", "find_similar_patterns"])
+def test_a_search_that_could_not_run_is_not_reported_as_empty(monkeypatch, caplog, search):
+    run = getattr(app_module, search)
+    tavily = MagicMock()
+
     monkeypatch.setattr(app_module, "tavily_client", None)
-    assert app_module.search_web_evidence(commit) == []
-    failing = MagicMock()
-    failing.search.side_effect = RuntimeError("tavily down")
-    monkeypatch.setattr(app_module, "tavily_client", failing)
-    assert app_module.search_web_evidence(commit) == []
-    assert app_module.find_similar_patterns(commit) == []
+    assert run(COMMIT) is None
+
+    monkeypatch.setattr(app_module, "tavily_client", tavily)
+    tavily.search.side_effect = RuntimeError("tavily down")
+    assert run(COMMIT) is None
     assert "tavily down" in caplog.text
+
+    tavily.search.side_effect = None
+    tavily.search.return_value = {"results": []}
+    assert run(COMMIT) == []
 
 
 # ── Private repositories ──
