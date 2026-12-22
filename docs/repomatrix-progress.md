@@ -13,7 +13,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 |---|---|---|
 | 1. Works locally | Model replacement, tasks 1 and 2, pytest setup, remove invented stats | COMPLETED (not pushed) |
 | 2. Safe to expose | XSS, false execution success, tasks 8, 12, 13, 14, 16, 18 | COMPLETED locally (not pushed); tasks 16 and 18 need a production check |
-| 3. Deploy | Tasks 3, 4, 5, 6, 7 | IN PROGRESS: local parts done, waiting for approval to push and deploy |
+| 3. Deploy | Tasks 3, 4, 5, 6, 7 | IN PROGRESS: PR #2 is open. Its review fixes are done locally and wait for approval to push |
 | 4. Finish | Tasks 9, 10, 11, 15, 17, then phases 4 and 5 | NOT STARTED |
 
 ## Phase 1: Make it work and get it live
@@ -32,7 +32,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
-| 8 | Strip every `+`; run Python files only | COMPLETED | `app.py`, `test_sandbox.py` | Tested offline and in a real E2B sandbox. Runs all added lines of the first two Python files |
+| 8 | Strip every `+`; run Python files only | COMPLETED | `app.py`, `test_sandbox.py` | Each of the first two Python files runs as its own process. Tested in real E2B sandboxes, including hostile code |
 | 9 | PR commit URLs, GitLab subgroups | NOT STARTED | | Bug reproduced offline. Also: `github.com/...` without `https://` fails |
 | 10 | GitLab additions/deletions | NOT STARTED | | Bug reproduced: counted 1 instead of 2 |
 | 11 | `issue.repository` extra API calls | NOT STARTED | | Use `repository_url`. Baseline: one live search took 9.5s |
@@ -45,8 +45,8 @@ deployment, because a public URL lets anyone spend the project's API quota.
 
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
-| 16 | Flask-Limiter | NEEDS VERIFICATION | `app.py`, `Procfile`, `test_limits.py` | Per visitor: 5 per minute and 20 per day. Everyone together: `DAILY_REQUEST_LIMIT` (100). Works locally. After deployment, set and check `TRUSTED_PROXY_COUNT` so that visitors are told apart |
-| 17 | Cache repeat commits | NOT STARTED | | |
+| 16 | Flask-Limiter | NEEDS VERIFICATION | `app.py`, `Procfile`, `test_limits.py`, `test_quota.py` | Per visitor: 5 a minute, 20 a day. Together per day: 15 analyses, 30 guides, 15 code runs. After deployment, set and check `TRUSTED_PROXY_COUNT` |
+| 17 | Cache repeat commits | COMPLETED | `app.py`, `test_quota.py` | Last 50 results kept in memory for 24 hours. Live: 8.1s the first time, instant after that. Failed results are not kept |
 | 18 | Restrict CORS | NEEDS VERIFICATION | `app.py`, `test_limits.py` | No other site is allowed by default; `ALLOWED_ORIGINS` adds some. Check in production |
 | 19 | Scan repo and history for tokens | COMPLETED | | 2026-12-22: all blobs in history plus one unreferenced commit scanned; no real secrets found; `.env` never committed |
 
@@ -54,7 +54,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
-| 20 | pytest suite | IN PROGRESS | `backend/tests/`, `frontend/tests/` | 77 Python tests and 11 JavaScript tests. Still to do: PR and subgroup URLs (task 9), successful commit and guide endpoints |
+| 20 | pytest suite | IN PROGRESS | `backend/tests/`, `frontend/tests/` | 115 Python tests and 19 JavaScript tests. Still to do: PR and subgroup URLs (task 9), `TRUSTED_PROXY_COUNT` above 0 |
 | 21 | GitHub Actions | NOT STARTED | | |
 | 22 | Small, clear commits and PRs | IN PROGRESS | | Ongoing practice |
 | 23 | Full README | NOT STARTED | | |
@@ -92,6 +92,22 @@ deployment, because a public URL lets anyone spend the project's API quota.
 | gunicorn's 30s default timeout may kill slow requests | 3 | NEEDS VERIFICATION: `Procfile` now uses 120s, one process, four threads |
 | "Try" links fill in a URL with no commit SHA | 4 | NOT STARTED |
 
+## Review of PR #2 (2026-12-23)
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| 1 | High | Large commits were not limited | COMPLETED |
+| 2 | High | The daily limit did not protect the quotas | COMPLETED within the limits of in-memory storage |
+| 3 | Medium | `TRUSTED_PROXY_COUNT` has no known value or test | NOT STARTED: settle during deployment |
+| 4 | Medium | Missing answers and failed searches shown as findings | COMPLETED |
+| 5 | Medium | Addresses without `https://` failed | COMPLETED |
+| 6 | Medium | Sandbox results could be wrong or lost | COMPLETED |
+| 7 | Medium | Sandbox output was not limited | COMPLETED |
+| 8 | Medium | Issue finder is slow (task 11) and has no daily total | NOT STARTED |
+| 9 | Medium | GitLab: first 20 files only, subgroups, line counts (tasks 9, 10) | NOT STARTED |
+| 10 | Medium | A slow request can outlast Vercel's 120 seconds | NOT STARTED |
+| 11–17 | Low | Public-only issue search, clearer search errors, missing authors, settings checks, security headers, E2B in the test network block, videos and "Try" links | NOT STARTED |
+
 ## Deployment status
 
 Not deployed.
@@ -112,9 +128,12 @@ Not deployed.
 - **2026-12-22:** Flask serves the page locally so that relative URLs work the same in development and production.
 - **2026-12-22:** GitLab is called without a token, so only public projects can be read.
 - **2026-12-22:** Sandboxes run without internet access. Checked against an open sandbox: no data gets out.
-- **2026-12-22:** Rate limits are kept in memory, so the server must run as one process. They reset when it restarts. The daily total exists because limits per visitor can be avoided by changing address.
+- **2026-12-23:** Limits and remembered results are kept in memory, so the server must run as one process and both are lost when it restarts, including after 15 idle minutes on Render's free plan. Redis would fix this but adds a service to run; revisit if the demo is abused.
 - **2026-12-22:** "Execution proof" is now called "code execution". Running loose added lines does not prove a commit works.
 - **2026-12-22:** The page pings `/api/health` when it opens and with each request. This wakes the server early, and the wake-up notice only appears if the ping takes longer than 4 seconds.
+- **2026-12-23:** Daily allowances are counted just before paid work starts, so typos, missing commits and remembered results cost nothing. The defaults come from the free plans: Groq allows 100 requests a day and Tavily 1,000 credits a month.
+- **2026-12-23:** An analysis makes two web searches instead of four. On two sample commits the results were as many or more.
+- **2026-12-23:** Sandboxed files run with `python` instead of in a notebook session. This separates files, treats exit code 0 as success, and lets the output be cut before it leaves the sandbox.
 
 ## Changelog
 
@@ -141,3 +160,13 @@ Group 3, local parts:
 - Added a notice for slow server wake-ups and replaced the developer-only connection error.
 - Fixed `vercel.json` and stopped the frontend tests from being published.
 - Pinned Python 3.12 for Render.
+
+### 2026-12-23
+
+Fixes from the review of PR #2:
+
+- Limited how much of a large commit is loaded and sent to the AI.
+- Stopped showing missing AI answers and failed searches as findings.
+- Added remembered results and daily allowances that fit the free plans.
+- Accepted addresses without `https://`.
+- Ran sandboxed files separately and limited their output.

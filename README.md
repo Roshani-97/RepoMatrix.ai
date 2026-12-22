@@ -33,7 +33,7 @@ cd backend
 pip install -r requirements-dev.txt
 pytest
 cd ..
-node --test frontend/tests/escaping.test.js frontend/tests/loading.test.js
+node --test "frontend/tests/*.test.js"
 ```
 
 The tests use dummy keys and never call the real services, so they cost nothing to run.
@@ -92,6 +92,19 @@ E2B_API_KEY=your_e2b_key
 GROQ_MODEL=openai/gpt-oss-120b
 GROQ_REASONING_EFFORT=low
 ```
+
+## Usage limits
+
+The defaults keep the app inside the free Groq and Tavily plans:
+
+- Each visitor: 5 requests a minute and 20 a day.
+- Everyone together, per day: 15 new analyses, 30 new guides and 15 code runs.
+- Results are remembered for 24 hours, so repeat requests are instant and use no quota.
+- Very large commits are shortened, and the page says so.
+
+The counts and remembered results are kept in memory. They are lost when the server restarts,
+and Render's free plan restarts it after 15 idle minutes. The daily numbers are therefore a
+strong brake, not a guarantee. The quotas set by Groq, Tavily and E2B are the final limit.
 
 ## Tech Stack
 
