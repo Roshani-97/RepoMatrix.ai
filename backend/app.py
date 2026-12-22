@@ -634,9 +634,10 @@ def find_issues():
             search_query += f" language:{language}"
         search_query += f" label:\"{label}\" is:issue is:open"
 
-        search_results = g.search_issues(search_query, per_page=10)
+        # Extra keyword arguments here become search qualifiers, so don't pass per_page.
+        first_page = g.search_issues(search_query).get_page(0)
         issues = []
-        for issue in search_results[:10]:
+        for issue in first_page[:10]:
             repo_name = issue.repository.full_name if hasattr(issue, 'repository') else "unknown"
             issues.append({
                 "title": issue.title,
