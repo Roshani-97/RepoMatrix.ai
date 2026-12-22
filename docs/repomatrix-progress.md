@@ -98,7 +98,7 @@ Not deployed.
 
 ## Manual actions for the project owner
 
-- [ ] Review the API credentials
+- [x] Review the API credentials
 - [x] Add `E2B_API_KEY` to `backend/.env`
 - [ ] Render and Vercel sign-in, and entering keys there
 - [ ] Label the evaluation commits
