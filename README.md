@@ -45,7 +45,7 @@ The tests use dummy keys and block network access, so they cost nothing to run.
 3. Set:
    - **Root Directory**: `backend`
    - **Build Command**: `pip install -r requirements.txt`
-   - **Start Command**: `gunicorn app:app --bind 0.0.0.0:$PORT`
+   - **Start Command**: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120`
 4. Add environment variables:
    - `GITHUB_TOKEN`
    - `GROQ_API_KEY`

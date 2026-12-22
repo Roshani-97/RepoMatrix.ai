@@ -11,6 +11,8 @@ for name in ("GITHUB_TOKEN", "GROQ_API_KEY", "TAVILY_API_KEY", "E2B_API_KEY"):
     os.environ[name] = "test-key"
 os.environ["GROQ_MODEL"] = "test-model"
 os.environ["GROQ_REASONING_EFFORT"] = "low"
+for name in ("ALLOWED_ORIGINS", "TRUSTED_PROXY_COUNT", "DAILY_REQUEST_LIMIT"):
+    os.environ[name] = ""
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -25,6 +27,11 @@ def no_network(monkeypatch):
 
     monkeypatch.setattr(socket.socket, "connect", blocked)
     monkeypatch.setattr(socket, "getaddrinfo", blocked)
+
+
+@pytest.fixture(autouse=True)
+def fresh_limits():
+    app_module.limiter.reset()
 
 
 @pytest.fixture

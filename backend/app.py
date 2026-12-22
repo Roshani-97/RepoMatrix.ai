@@ -1,11 +1,14 @@
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 from github import Auth, Github, GithubException, RateLimitExceededException
 from dotenv import load_dotenv
 from groq import Groq, GroqError
 from tavily import TavilyClient
 from urllib.parse import urlparse
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 import os
 import re
 import textwrap
@@ -16,7 +19,6 @@ FRONTEND_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "f
 load_dotenv()
 
 app = Flask(__name__)
-CORS(app)
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024  # request bodies only hold a URL or two
 
 github_token = os.getenv("GITHUB_TOKEN")
@@ -28,6 +30,36 @@ e2b_key = os.getenv("E2B_API_KEY")
 groq_model = os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b"
 # Only reasoning models accept this. Set it to an empty string for other models.
 groq_reasoning_effort = os.getenv("GROQ_REASONING_EFFORT", "low")
+
+
+def allow_origins(flask_app, origins):
+    """Let the listed websites call the API from a browser. Everyone else is refused.
+
+    Usually nothing needs listing: the page and the API share one address, both locally
+    (Flask serves both) and in production (Vercel forwards /api).
+    """
+    allowed = [origin.strip() for origin in origins.split(",") if origin.strip()]
+    if allowed:
+        CORS(flask_app, resources={r"/api/*": {"origins": allowed}})
+
+
+allow_origins(app, os.getenv("ALLOWED_ORIGINS") or "")
+
+# Behind proxies every request seems to come from the proxy, and the visitor's address is in
+# X-Forwarded-For. Visitors can fake that header, so only trust it for a known proxy count.
+proxy_count = int(os.getenv("TRUSTED_PROXY_COUNT") or 0)
+if proxy_count:
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=proxy_count)
+
+# Counts live in memory, so they are only right with a single server process (see Procfile)
+# and start again when the server restarts.
+limiter = Limiter(get_remote_address, app=app, storage_uri="memory://")
+
+# These endpoints spend Groq, Tavily or E2B credit. The daily total covers everyone together,
+# so the keys stay protected even if someone gets around the limit per visitor.
+daily_total = f"{int(os.getenv('DAILY_REQUEST_LIMIT') or 100)} per day"
+visitor_limit = limiter.shared_limit("5 per minute; 20 per day", scope="paid")
+total_limit = limiter.shared_limit(lambda: daily_total, scope="total", key_func=lambda: "everyone")
 
 # Seconds to wait for each external service, so a slow one cannot hold a request forever.
 HTTP_TIMEOUT = 15
@@ -61,6 +93,8 @@ def handle_user_error(error):
 
 @app.errorhandler(HTTPException)
 def handle_http_error(error):
+    if error.code == 429:
+        return error_response("Too many requests. Please wait a while and try again.", 429)
     return error_response(error.description, error.code)
 
 
@@ -593,6 +627,8 @@ def frontend():
 # ── API Routes ──
 
 @app.route("/api/commit", methods=["POST"])
+@total_limit
+@visitor_limit
 def get_commit():
     data = read_json()
     commit = load_commit(read_text(data, "url", "a commit URL"))
@@ -616,6 +652,8 @@ def get_commit():
 
 
 @app.route("/api/execute", methods=["POST"])
+@total_limit
+@visitor_limit
 def execute_code():
     commit = load_commit(read_text(read_json(), "url", "a commit URL"))
     return jsonify({"success": True, "execution": execute_code_proof(commit)})
@@ -633,6 +671,8 @@ CONCEPT_KEYWORDS = {
 
 
 @app.route("/api/git-guide", methods=["POST"])
+@total_limit
+@visitor_limit
 def git_guide():
     data = read_json()
     host, parts = split_repo_url(read_text(data, "repo_url", "a repository URL"))
@@ -675,6 +715,7 @@ def git_guide():
 
 
 @app.route("/api/issues", methods=["GET"])
+@limiter.limit("10 per minute")
 def find_issues():
     query = read_text(request.args, "q", "a search query", max_length=200)
     language = request.args.get("lang", "").strip()
