@@ -11,6 +11,7 @@ from tavily import TavilyClient
 from urllib.parse import urlparse
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
+import base64
 import itertools
 import os
 import re
@@ -483,7 +484,17 @@ def extract_added_python(commit):
     return snippets[:2]
 
 
-def run_snippet(sandbox, snippet):
+# Runs one file as its own process. The output is saved inside the sandbox and only its first
+# 2,000 bytes are sent back, so code that prints endlessly cannot fill this server's memory.
+# Base64 keeps the three printed lines apart whatever the code writes.
+RUN_SCRIPT = """cd {folder}
+timeout -k 1 10 python -u main.py > out.txt 2> err.txt < /dev/null
+echo $?
+head -c 2000 out.txt | base64 -w0; echo
+tail -c 2000 err.txt | base64 -w0; echo"""
+
+
+def run_snippet(sandbox, snippet, folder):
     code = snippet["code"]
     result = {"file": snippet["file"], "code": code[:200]}
 
@@ -496,15 +507,23 @@ def run_snippet(sandbox, snippet):
         return {**result, "success": None, "skipped": True,
                 "output": "Skipped: This code generates visual output which cannot be displayed as text."}
 
-    execution = sandbox.run_code(code, timeout=10)
-    # E2B does not raise when the code crashes. It returns the crash in execution.error.
-    if execution.error:
-        return {**result, "success": False,
-                "output": f"{execution.error.name}: {execution.error.value}"[:500]}
+    try:
+        sandbox.files.write(f"{folder}/main.py", code)
+        printed = sandbox.commands.run(RUN_SCRIPT.format(folder=folder), timeout=15).stdout
+        exit_code, out, err = printed.split("\n")[:3]
+        exit_code = int(exit_code)
+        out, err = (base64.b64decode(text).decode("utf-8", "replace").strip() for text in (out, err))
+    except Exception:
+        app.logger.error("Sandbox could not run a file", exc_info=True)
+        return {**result, "success": False, "sandbox_error": True,
+                "output": "The sandbox could not finish running this file."}
 
-    output = "".join(execution.logs.stdout) + (execution.text or "")
-    return {**result, "success": True,
-            "output": output.strip()[:500] or "Ran without errors (no output)"}
+    if exit_code in (124, 137):  # how the timeout command reports that it stopped something
+        return {**result, "success": False, "output": "Stopped: it ran for longer than 10 seconds."}
+    if exit_code != 0:
+        last_line = err.split("\n")[-1]
+        return {**result, "success": False, "output": last_line[:500] or f"Stopped with exit code {exit_code}"}
+    return {**result, "success": True, "output": out[:500] or "Ran without errors (no output)"}
 
 
 def execute_code_proof(commit):
@@ -519,7 +538,9 @@ def execute_code_proof(commit):
         from e2b_code_interpreter import Sandbox
         # This is untrusted code, so it gets no internet access and a short lifetime.
         with Sandbox.create(api_key=e2b_key, timeout=45, allow_internet_access=False) as sandbox:
-            return {"available": True, "results": [run_snippet(sandbox, s) for s in snippets]}
+            return {"available": True, "results": [
+                run_snippet(sandbox, snippet, f"/home/user/file{n}") for n, snippet in enumerate(snippets)
+            ]}
     except Exception:
         app.logger.error("Sandbox run failed", exc_info=True)
         return {"error": "The sandbox could not finish running this code.", "available": False}
@@ -755,7 +776,8 @@ def run_commit_code(url):
     if not execution:
         analysis = recent.get(result_key("analysis", url))
         execution = execute_code_proof(analysis["commit"] if analysis else load_commit(url))
-        if execution["available"]:
+        # If the sandbox itself failed, let the next request try again.
+        if execution["available"] and not any(r.get("sandbox_error") for r in execution["results"]):
             recent.put(key, execution)
     return execution
 

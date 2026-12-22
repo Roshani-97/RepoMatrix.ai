@@ -74,6 +74,6 @@ def test_half_a_file_is_never_run():
     files = [{"filename": "a.py", "patch": "+x = 1", "patch_shortened": True}]
     sandbox = MagicMock()
     [snippet] = app_module.extract_added_python({"files_changed": files})
-    result = app_module.run_snippet(sandbox, snippet)
+    result = app_module.run_snippet(sandbox, snippet, "/home/user/file0")
     assert result["skipped"] is True and "too large" in result["output"]
     assert sandbox.mock_calls == []
