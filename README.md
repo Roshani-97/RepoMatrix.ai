@@ -48,7 +48,6 @@ The tests use dummy keys and block network access, so they cost nothing to run.
    - **Start Command**: `gunicorn app:app --bind 0.0.0.0:$PORT`
 4. Add environment variables:
    - `GITHUB_TOKEN`
-   - `GITLAB_TOKEN`
    - `GROQ_API_KEY`
    - `TAVILY_API_KEY`
    - `E2B_API_KEY` (optional, for code execution)
@@ -90,7 +89,6 @@ Create a `.env` file in the backend directory:
 
 ```env
 GITHUB_TOKEN=your_github_token
-GITLAB_TOKEN=your_gitlab_token
 GROQ_API_KEY=your_groq_key
 TAVILY_API_KEY=your_tavily_key
 E2B_API_KEY=your_e2b_key

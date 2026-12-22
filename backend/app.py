@@ -1,9 +1,11 @@
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
-from github import Github
+from github import Auth, Github, GithubException, RateLimitExceededException
 from dotenv import load_dotenv
-from groq import Groq
+from groq import Groq, GroqError
 from tavily import TavilyClient
+from urllib.parse import urlparse
+from werkzeug.exceptions import HTTPException
 import os
 import re
 import requests
@@ -14,9 +16,9 @@ load_dotenv()
 
 app = Flask(__name__)
 CORS(app)
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024  # request bodies only hold a URL or two
 
 github_token = os.getenv("GITHUB_TOKEN")
-gitlab_token = os.getenv("GITLAB_TOKEN")
 groq_key = os.getenv("GROQ_API_KEY")
 tavily_key = os.getenv("TAVILY_API_KEY")
 e2b_key = os.getenv("E2B_API_KEY")
@@ -26,9 +28,101 @@ groq_model = os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b"
 # Only reasoning models accept this. Set it to an empty string for other models.
 groq_reasoning_effort = os.getenv("GROQ_REASONING_EFFORT", "low")
 
-g = Github(github_token)
-groq_client = Groq(api_key=groq_key)
-tavily_client = TavilyClient(api_key=tavily_key)
+# Seconds to wait for each external service, so a slow one cannot hold a request forever.
+HTTP_TIMEOUT = 15
+AI_TIMEOUT = 30
+
+# retry=None: by default PyGithub sleeps until a rate limit resets, which can take an hour.
+g = Github(auth=Auth.Token(github_token) if github_token else None, timeout=HTTP_TIMEOUT, retry=None)
+# Without a key these stay None, so the rest of the app still works.
+groq_client = Groq(api_key=groq_key, timeout=AI_TIMEOUT, max_retries=1) if groq_key else None
+tavily_client = TavilyClient(api_key=tavily_key) if tavily_key else None
+
+NOT_FOUND = "Not found. Check the URL, and note that private repositories are not supported."
+
+
+class UserError(Exception):
+    """A problem whose message is safe and useful to show to the visitor."""
+
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def error_response(message, status):
+    return jsonify({"success": False, "error": message}), status
+
+
+@app.errorhandler(UserError)
+def handle_user_error(error):
+    return error_response(str(error), error.status)
+
+
+@app.errorhandler(HTTPException)
+def handle_http_error(error):
+    return error_response(error.description, error.code)
+
+
+@app.errorhandler(Exception)
+def handle_unexpected_error(error):
+    """Log the real error for us; show the visitor something that reveals no internals."""
+    app.logger.error("Request to %s failed", request.path, exc_info=error)
+
+    if isinstance(error, RateLimitExceededException):
+        return error_response("GitHub's request limit has been reached. Please try again later.", 503)
+    if isinstance(error, GithubException):
+        # GitHub answers 422 when a commit SHA does not exist.
+        if error.status in (404, 422):
+            return error_response(NOT_FOUND, 404)
+        return error_response("GitHub is not responding properly. Please try again later.", 502)
+    if isinstance(error, GroqError):
+        return error_response("The AI service is not available right now. Please try again later.", 502)
+    if isinstance(error, requests.RequestException):
+        return error_response("An external service did not respond. Please try again later.", 502)
+    return error_response("Something went wrong on our side. Please try again.", 500)
+
+
+def read_json():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise UserError("The request must contain a JSON object.")
+    return data
+
+
+def read_text(values, name, label, max_length=500):
+    """Read a required text value from a JSON body or query string."""
+    value = values.get(name)
+    if not isinstance(value, str) or not value.strip():
+        raise UserError(f"Please provide {label}.")
+    if len(value) > max_length:
+        raise UserError(f"That is too long for {label}.")
+    return value.strip()
+
+
+def split_repo_url(url):
+    """Return the host and path parts of a GitHub or GitLab URL."""
+    try:
+        parsed = urlparse(url if "://" in url else f"https://{url}")
+        host = (parsed.hostname or "").removeprefix("www.")
+    except ValueError:
+        host = ""
+    if host not in ("github.com", "gitlab.com") or parsed.scheme not in ("http", "https"):
+        raise UserError("URL not recognized. Please use a GitHub or GitLab URL.")
+    return host, [part for part in parsed.path.split("/") if part]
+
+
+def check_sha(sha):
+    if not re.fullmatch(r"[0-9a-fA-F]{4,64}", sha):
+        raise UserError("That URL does not contain a valid commit SHA.")
+    return sha
+
+
+def get_public_repo(owner, name):
+    """Load a GitHub repo, refusing private ones that only our token can see."""
+    repo = g.get_repo(f"{owner}/{name}")
+    if repo.private:
+        raise UserError(NOT_FOUND, 404)
+    return repo
 
 
 # ── YouTube video links per concept ──
@@ -86,15 +180,19 @@ def clean_markdown(text):
     return text.strip()
 
 
-def parse_github_commit(url):
-    clean = url.replace("https://github.com/", "").replace("http://github.com/", "")
-    parts = clean.strip("/").split("/")
-    owner = parts[0]
-    repo_name = parts[1]
-    sha = parts[3]
+def load_commit(url):
+    host, _ = split_repo_url(url)
+    return parse_github_commit(url) if host == "github.com" else parse_gitlab_commit(url)
 
-    repo = g.get_repo(f"{owner}/{repo_name}")
-    commit = repo.get_commit(sha)
+
+def parse_github_commit(url):
+    _, parts = split_repo_url(url)
+    if len(parts) < 4 or parts[2] != "commit":
+        raise UserError("That is not a commit URL. It should look like github.com/owner/repo/commit/sha.")
+    owner, repo_name = parts[0], parts[1]
+    sha = check_sha(parts[3])
+
+    commit = get_public_repo(owner, repo_name).get_commit(sha)
 
     files_changed = []
     for file in commit.files:
@@ -122,8 +220,9 @@ def parse_github_commit(url):
 
 
 def parse_gitlab_commit(url):
-    clean = url.replace("https://gitlab.com/", "").replace("http://gitlab.com/", "")
-    parts = clean.strip("/").split("/")
+    _, parts = split_repo_url(url)
+    if len(parts) < 4:
+        raise UserError("That is not a commit URL. It should look like gitlab.com/owner/repo/-/commit/sha.")
     owner = parts[0]
     repo_name = parts[1]
 
@@ -134,24 +233,23 @@ def parse_gitlab_commit(url):
             break
 
     if not sha:
-        raise ValueError("Could not find commit SHA in GitLab URL")
+        raise UserError("Could not find a commit SHA in that GitLab URL.")
+    check_sha(sha)
 
     project_path = f"{owner}/{repo_name}"
     encoded_path = project_path.replace("/", "%2F")
-    headers = {}
-    if gitlab_token:
-        headers["PRIVATE-TOKEN"] = gitlab_token
 
+    # No token on purpose: GitLab then only returns public projects, never the owner's private ones.
     commit_url = f"https://gitlab.com/api/v4/projects/{encoded_path}/repository/commits/{sha}"
-    commit_resp = requests.get(commit_url, headers=headers)
-
-    if commit_resp.status_code != 200:
-        raise ValueError(f"GitLab API error: {commit_resp.status_code}")
-
+    commit_resp = requests.get(commit_url, timeout=HTTP_TIMEOUT)
+    if commit_resp.status_code in (401, 403, 404):
+        raise UserError(NOT_FOUND, 404)
+    commit_resp.raise_for_status()
     commit_data = commit_resp.json()
-    diff_url = f"https://gitlab.com/api/v4/projects/{encoded_path}/repository/commits/{sha}/diff"
-    diff_resp = requests.get(diff_url, headers=headers)
-    diff_data = diff_resp.json() if diff_resp.status_code == 200 else []
+
+    diff_resp = requests.get(f"{commit_url}/diff", timeout=HTTP_TIMEOUT)
+    diff_resp.raise_for_status()
+    diff_data = diff_resp.json()
 
     files_changed = []
     total_additions = 0
@@ -192,6 +290,8 @@ def parse_gitlab_commit(url):
 
 
 def search_web_evidence(commit):
+    if not tavily_client:
+        return []
     try:
         commit_msg = commit['message'].split('\n')[0][:80]
         repo = commit.get('repo', '')
@@ -208,7 +308,7 @@ def search_web_evidence(commit):
 
         for query in queries[:2]:
             try:
-                response = tavily_client.search(query=query, max_results=3, search_depth="basic")
+                response = tavily_client.search(query=query, max_results=3, search_depth="basic", timeout=HTTP_TIMEOUT)
                 for r in response.get("results", []):
                     url = r.get("url", "")
                     if url not in seen_urls and url:
@@ -224,14 +324,17 @@ def search_web_evidence(commit):
                             "source_type": source_type
                         })
             except Exception:
-                continue
+                app.logger.warning("Tavily search failed", exc_info=True)
 
         return all_results[:4]
     except Exception:
+        app.logger.warning("Could not search the web for this commit", exc_info=True)
         return []
 
 
 def find_similar_patterns(commit):
+    if not tavily_client:
+        return []
     try:
         filenames = [f['filename'].split('/')[-1] for f in commit['files_changed'][:2]]
         file_name = filenames[0] if filenames else ""
@@ -243,7 +346,7 @@ def find_similar_patterns(commit):
         seen_urls = set()
         for query in search_queries[:2]:
             try:
-                response = tavily_client.search(query=query, max_results=3, search_depth="basic")
+                response = tavily_client.search(query=query, max_results=3, search_depth="basic", timeout=HTTP_TIMEOUT)
                 for r in response.get("results", []):
                     url = r.get("url", "")
                     if url not in seen_urls and "github.com" in url:
@@ -255,9 +358,10 @@ def find_similar_patterns(commit):
                             "repo": extract_repo_from_url(url)
                         })
             except Exception:
-                continue
+                app.logger.warning("Tavily search failed", exc_info=True)
         return results[:4]
     except Exception:
+        app.logger.warning("Could not search the web for this commit", exc_info=True)
         return []
 
 
@@ -337,6 +441,9 @@ def execute_code_proof(commit):
 
 def ask_groq(prompt, temperature):
     """Send one prompt to Groq and return the answer text."""
+    if not groq_client:
+        raise UserError("The AI service is not configured on this server.", 503)
+
     options = {}
     if groq_reasoning_effort:
         options["reasoning_effort"] = groq_reasoning_effort
@@ -429,7 +536,7 @@ LESSON: (1 sentence: what can a beginner developer learn from this commit?)"""
     return result
 
 
-def get_git_guide_explanation(repo_url, concept, real_examples):
+def get_git_guide_explanation(repo_full_name, concept, real_examples):
     examples_text = ""
     if real_examples:
         examples_text = "\n\nReal examples from this repo:\n"
@@ -438,7 +545,7 @@ def get_git_guide_explanation(repo_url, concept, real_examples):
 
     prompt = f"""You are a friendly Git teacher explaining to a complete beginner who has never used Git before.
 Explain the concept of {concept} in Git.
-Repository context: {repo_url}
+Repository context: {repo_full_name}
 {examples_text}
 
 Write in plain conversational English. No markdown. No asterisks. No bold. No backticks. No dashes as separators.
@@ -504,154 +611,114 @@ def frontend():
 
 @app.route("/api/commit", methods=["POST"])
 def get_commit():
-    data = request.json
-    url = data.get("url", "").strip()
-    include_execution = data.get("include_execution", False)
+    data = read_json()
+    commit = load_commit(read_text(data, "url", "a commit URL"))
 
-    if not url:
-        return jsonify({"success": False, "error": "Please provide a commit URL"})
+    web_evidence = search_web_evidence(commit)
+    explanation = explain_with_groq(commit, web_evidence)
+    similar_patterns = find_similar_patterns(commit)
 
-    try:
-        if "github.com" in url:
-            commit = parse_github_commit(url)
-        elif "gitlab.com" in url:
-            commit = parse_gitlab_commit(url)
-        else:
-            return jsonify({"success": False, "error": "URL not recognized. Please use a GitHub or GitLab commit URL."})
+    response_data = {
+        "success": True,
+        "commit": commit,
+        "explanation": explanation,
+        "web_evidence": web_evidence,
+        "similar_patterns": similar_patterns
+    }
 
-        web_evidence = search_web_evidence(commit)
-        explanation = explain_with_groq(commit, web_evidence)
-        similar_patterns = find_similar_patterns(commit)
+    if data.get("include_execution") is True:
+        response_data["execution"] = execute_code_proof(commit)
 
-        response_data = {
-            "success": True,
-            "commit": commit,
-            "explanation": explanation,
-            "web_evidence": web_evidence,
-            "similar_patterns": similar_patterns
-        }
-
-        if include_execution:
-            response_data["execution"] = execute_code_proof(commit)
-
-        return jsonify(response_data)
-
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)})
+    return jsonify(response_data)
 
 
 @app.route("/api/execute", methods=["POST"])
 def execute_code():
-    data = request.json
-    url = data.get("url", "").strip()
-    if not url:
-        return jsonify({"success": False, "error": "Please provide a commit URL"})
-    try:
-        if "github.com" in url:
-            commit = parse_github_commit(url)
-        elif "gitlab.com" in url:
-            commit = parse_gitlab_commit(url)
-        else:
-            return jsonify({"success": False, "error": "URL not recognized"})
-        result = execute_code_proof(commit)
-        return jsonify({"success": True, "execution": result})
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)})
+    commit = load_commit(read_text(read_json(), "url", "a commit URL"))
+    return jsonify({"success": True, "execution": execute_code_proof(commit)})
+
+
+# Words that suggest a commit is a real example of each concept.
+CONCEPT_KEYWORDS = {
+    "branching": ["branch", "merge", "checkout"],
+    "commits": ["fix", "feat", "refactor", "add", "update"],
+    "debugging": ["fix", "bug", "error", "issue", "resolve"],
+    "refactoring": ["refactor", "cleanup", "restructure", "reorganize", "improve"],
+    "merging": ["merge", "rebase", "integrate"],
+    "tagging": ["tag", "release", "version"]
+}
 
 
 @app.route("/api/git-guide", methods=["POST"])
 def git_guide():
-    data = request.json
-    repo_url = data.get("repo_url", "").strip()
-    concept = data.get("concept", "").strip()
+    data = read_json()
+    host, parts = split_repo_url(read_text(data, "repo_url", "a repository URL"))
+    concept = read_text(data, "concept", "a concept")
 
-    if not repo_url or not concept:
-        return jsonify({"success": False, "error": "Please provide a repository URL and concept."})
-    if "github.com" not in repo_url:
-        return jsonify({"success": False, "error": "Git Guide currently supports GitHub only."})
+    if host != "github.com":
+        raise UserError("Git Guide currently supports GitHub only.")
+    if len(parts) < 2:
+        raise UserError("That is not a repository URL. It should look like github.com/owner/repo.")
+    # The concept goes into the AI prompt, so only accept the ones we offer.
+    if concept not in CONCEPT_KEYWORDS:
+        raise UserError("Please choose one of the listed concepts.")
 
-    try:
-        clean = repo_url.replace("https://github.com/", "").replace("http://github.com/", "")
-        parts = clean.strip("/").split("/")
-        owner = parts[0]
-        repo_name = parts[1]
-        repo = g.get_repo(f"{owner}/{repo_name}")
+    repo = get_public_repo(parts[0], parts[1])
+    search_terms = CONCEPT_KEYWORDS[concept]
+    real_examples = []
+    count = 0
 
-        keywords = {
-            "branching": ["branch", "merge", "checkout"],
-            "commits": ["fix", "feat", "refactor", "add", "update"],
-            "debugging": ["fix", "bug", "error", "issue", "resolve"],
-            "refactoring": ["refactor", "cleanup", "restructure", "reorganize", "improve"],
-            "merging": ["merge", "rebase", "integrate"],
-            "tagging": ["tag", "release", "version"]
-        }
+    for commit in repo.get_commits():
+        if count > 50: break
+        msg = commit.commit.message.lower()
+        if any(term in msg for term in search_terms):
+            real_examples.append({
+                "sha": commit.sha[:10],
+                "message": commit.commit.message.split("\n")[0][:80],
+                "author": commit.commit.author.name,
+                "date": commit.commit.author.date.strftime("%B %d, %Y")
+            })
+        count += 1
+        if len(real_examples) >= 5: break
 
-        search_terms = keywords.get(concept, [concept])
-        real_examples = []
-        count = 0
-
-        for commit in repo.get_commits():
-            if count > 50: break
-            msg = commit.commit.message.lower()
-            if any(term in msg for term in search_terms):
-                real_examples.append({
-                    "sha": commit.sha[:10],
-                    "message": commit.commit.message.split("\n")[0][:80],
-                    "author": commit.commit.author.name,
-                    "date": commit.commit.author.date.strftime("%B %d, %Y")
-                })
-            count += 1
-            if len(real_examples) >= 5: break
-
-        explanation_sections = get_git_guide_explanation(repo_url, concept, real_examples)
-        video = CONCEPT_VIDEOS.get(concept, None)
-
-        return jsonify({
-            "success": True,
-            "concept": concept,
-            "repo": f"{owner}/{repo_name}",
-            "explanation_sections": explanation_sections,
-            "real_examples": real_examples,
-            "video": video
-        })
-
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)})
+    return jsonify({
+        "success": True,
+        "concept": concept,
+        "repo": f"{parts[0]}/{parts[1]}",
+        "explanation_sections": get_git_guide_explanation(f"{parts[0]}/{parts[1]}", concept, real_examples),
+        "real_examples": real_examples,
+        "video": CONCEPT_VIDEOS.get(concept)
+    })
 
 
 @app.route("/api/issues", methods=["GET"])
 def find_issues():
-    query = request.args.get("q", "").strip()
+    query = read_text(request.args, "q", "a search query", max_length=200)
     language = request.args.get("lang", "").strip()
-    label = request.args.get("label", "good first issue").strip()
+    label = request.args.get("label", "good first issue").replace('"', "").strip()
 
-    if not query:
-        return jsonify({"success": False, "error": "Please provide a search query"})
+    if not re.fullmatch(r"[A-Za-z0-9+#.-]{0,30}", language) or len(label) > 50:
+        raise UserError("That language or label is not valid.")
 
-    try:
-        search_query = f"{query}"
-        if language:
-            search_query += f" language:{language}"
-        search_query += f" label:\"{label}\" is:issue is:open"
+    search_query = query
+    if language:
+        search_query += f" language:{language}"
+    search_query += f" label:\"{label}\" is:issue is:open"
 
-        # Extra keyword arguments here become search qualifiers, so don't pass per_page.
-        first_page = g.search_issues(search_query).get_page(0)
-        issues = []
-        for issue in first_page[:10]:
-            repo_name = issue.repository.full_name if hasattr(issue, 'repository') else "unknown"
-            issues.append({
-                "title": issue.title,
-                "url": issue.html_url,
-                "repo": repo_name,
-                "labels": [l.name for l in issue.labels[:5]] if hasattr(issue, 'labels') else [],
-                "body": (issue.body or "")[:200] if hasattr(issue, 'body') else "",
-                "created": issue.created_at.strftime("%B %d, %Y") if hasattr(issue, 'created_at') else ""
-            })
+    # Extra keyword arguments here become search qualifiers, so don't pass per_page.
+    first_page = g.search_issues(search_query).get_page(0)
+    issues = []
+    for issue in first_page[:10]:
+        issues.append({
+            "title": issue.title,
+            "url": issue.html_url,
+            "repo": issue.repository.full_name,
+            "labels": [l.name for l in issue.labels[:5]],
+            "body": (issue.body or "")[:200],
+            "created": issue.created_at.strftime("%B %d, %Y")
+        })
 
-        return jsonify({"success": True, "query": query, "count": len(issues), "issues": issues})
-
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)})
+    return jsonify({"success": True, "query": query, "count": len(issues), "issues": issues})
 
 
 @app.route("/api/health", methods=["GET"])

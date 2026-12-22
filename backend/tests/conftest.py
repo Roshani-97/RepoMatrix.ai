@@ -7,7 +7,7 @@ import pytest
 
 # Set dummy keys before app.py is imported. load_dotenv() never overrides existing
 # variables, so tests cannot pick up the real keys from backend/.env.
-for name in ("GITHUB_TOKEN", "GITLAB_TOKEN", "GROQ_API_KEY", "TAVILY_API_KEY", "E2B_API_KEY"):
+for name in ("GITHUB_TOKEN", "GROQ_API_KEY", "TAVILY_API_KEY", "E2B_API_KEY"):
     os.environ[name] = "test-key"
 os.environ["GROQ_MODEL"] = "test-model"
 os.environ["GROQ_REASONING_EFFORT"] = "low"
