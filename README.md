@@ -22,15 +22,19 @@ pip install -r requirements.txt
 python app.py
 ```
 
-### Frontend
+Then open http://localhost:5000. Flask serves the frontend too, so there is nothing else
+to start. Opening `frontend/index.html` directly as a file does not work, because the page
+calls the API with relative URLs. On Windows, `start.bat` does all of these steps.
 
-Open `frontend/index.html` directly in browser, or use a local server:
+### Tests
 
 ```bash
-cd frontend
-python -m http.server 8080
-# Then open http://localhost:8080
+cd backend
+pip install -r requirements-dev.txt
+pytest
 ```
+
+The tests use dummy keys and block network access, so they cost nothing to run.
 
 ## Deployment
 
@@ -90,6 +94,8 @@ GITLAB_TOKEN=your_gitlab_token
 GROQ_API_KEY=your_groq_key
 TAVILY_API_KEY=your_tavily_key
 E2B_API_KEY=your_e2b_key
+GROQ_MODEL=openai/gpt-oss-120b
+GROQ_REASONING_EFFORT=low
 ```
 
 ## Tech Stack

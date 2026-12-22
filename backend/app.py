@@ -1,4 +1,4 @@
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 from github import Github
 from dotenv import load_dotenv
@@ -7,6 +7,8 @@ from tavily import TavilyClient
 import os
 import re
 import requests
+
+FRONTEND_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend")
 
 load_dotenv()
 
@@ -489,6 +491,13 @@ Write exactly 1 sentence with the most important thing a beginner must know abou
         sections["what_it_is"] = raw[:400]
 
     return sections
+
+
+# ── Frontend (local development; Vercel serves it in production) ──
+
+@app.route("/", methods=["GET"])
+def frontend():
+    return send_from_directory(FRONTEND_DIR, "index.html")
 
 
 # ── API Routes ──

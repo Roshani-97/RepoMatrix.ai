@@ -1617,7 +1617,7 @@
       }, 2500);
 
       try {
-        const r = await fetch('http://localhost:5000/api/commit', {
+        const r = await fetch('/api/commit', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ url: fullUrl, include_execution: runCode }),
@@ -1856,7 +1856,7 @@
       showLoading('Finding real examples in ' + repoUrl.split('/').pop() + '…');
 
       try {
-        const r = await fetch('http://localhost:5000/api/git-guide', {
+        const r = await fetch('/api/git-guide', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ repo_url: repoUrl, concept }),
@@ -1994,7 +1994,7 @@
         const params = new URLSearchParams({ q: query });
         if (lang) params.append('lang', lang);
 
-        const r    = await fetch(`http://localhost:5000/api/issues?${params}`);
+        const r    = await fetch(`/api/issues?${params}`);
         const data = await r.json();
 
         if (!data.success) {
