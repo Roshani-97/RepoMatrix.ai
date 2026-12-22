@@ -33,7 +33,7 @@ cd backend
 pip install -r requirements-dev.txt
 pytest
 cd ..
-node --test frontend/tests/escaping.test.js
+node --test frontend/tests/escaping.test.js frontend/tests/loading.test.js
 ```
 
 The tests use dummy keys and never call the real services, so they cost nothing to run.
@@ -53,6 +53,10 @@ The tests use dummy keys and never call the real services, so they cost nothing 
    - `GROQ_API_KEY`
    - `TAVILY_API_KEY`
    - `E2B_API_KEY` (optional, for code execution)
+   - `TRUSTED_PROXY_COUNT` (so rate limits see each visitor's address, not Vercel's)
+
+Render reads the Python version from `.python-version`. The other optional settings are
+described in `backend/.env.example`.
 
 ### Frontend - Vercel
 
@@ -63,17 +67,8 @@ The tests use dummy keys and never call the real services, so they cost nothing 
    - **Root Directory**: `frontend`
    - **Build Command**: (leave empty)
    - **Output Directory**: (leave empty)
-4. Add rewrite for API:
-   ```json
-   {
-     "rewrites": [
-       {
-         "source": "/api/(.*)",
-         "destination": "https://your-render-url.onrender.com/api/$1"
-       }
-     ]
-   }
-   ```
+4. Check that `destination` in `frontend/vercel.json` is your own Render URL. Vercel uses it
+   to forward `/api` requests to the backend.
 
 ## API Endpoints
 

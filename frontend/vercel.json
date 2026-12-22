@@ -1,7 +1,5 @@
 {
-  "build_command": "",
-  "output_directory": "",
-  "install_command": "",
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "rewrites": [
     {
