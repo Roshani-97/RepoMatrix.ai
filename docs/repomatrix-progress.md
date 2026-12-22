@@ -54,7 +54,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
-| 20 | pytest suite | IN PROGRESS | `backend/tests/`, `frontend/tests/` | 267 Python tests and 19 JavaScript tests. Still to do: PR and subgroup URLs (task 9) |
+| 20 | pytest suite | IN PROGRESS | `backend/tests/`, `frontend/tests/` | 273 Python tests and 20 JavaScript tests. Still to do: PR and subgroup URLs (task 9) |
 | 21 | GitHub Actions | NOT STARTED | | |
 | 22 | Small, clear commits and PRs | IN PROGRESS | | Ongoing practice |
 | 23 | Full README | NOT STARTED | | |
@@ -139,6 +139,7 @@ Not deployed.
 - **2026-12-23:** Saved results are only shown after checking the permanent repository id and the full commit SHA. If the check fails or cannot be completed, nothing saved is shown. A repeat costs two GitHub requests or one GitLab request.
 - **2026-12-23:** Git guides read their example commits fresh each time. Only the AI text is reused, and only for the same commits in the same repository.
 - **2026-12-23:** The backend only accepts API requests that carry a secret Vercel adds (`ORIGIN_SECRET`). On Render it refuses everything if the secret is missing, so a forgotten setting cannot leave it open. New routes are protected by default.
+- **2026-12-23:** The visitor is the first address in `X-Forwarded-For`, read only after the secret is confirmed. Vercel documents overwriting that header and sending it to external backends, and later proxies add to the end. It does not document sending `X-Vercel-Forwarded-For` there, and Cloudflare strips `X-Real-IP`.
 - **2026-12-23:** `vercel.json` uses `routes`, because that is where Vercel documents adding request headers.
 
 ## Changelog

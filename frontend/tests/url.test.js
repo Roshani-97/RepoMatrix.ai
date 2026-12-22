@@ -31,3 +31,17 @@ test('owner/repo still means GitHub, even when the owner starts with http', asyn
   assert.strictEqual(await sentUrl('o/r/commit/abc1234'), 'https://github.com/o/r/commit/abc1234');
   assert.strictEqual(await sentUrl('httpie/cli/commit/abc1234'), 'https://github.com/httpie/cli/commit/abc1234');
 });
+
+test('issue search sends the words and language as a safe query', async () => {
+  let sent;
+  const { page } = loadPage(url => {
+    if (url.startsWith('/api/issues')) sent = url;
+    return { success: true, count: 0, issues: [] };
+  });
+  page.document.getElementById('issueQuery').value = 'c++ & api?';
+  page.document.getElementById('langSelect').value = 'cpp';
+  await page.findIssues();
+  const [path, query] = sent.split('?');
+  assert.strictEqual(path, '/api/issues');
+  assert.deepStrictEqual(Object.fromEntries(new URLSearchParams(query)), { q: 'c++ & api?', lang: 'cpp' });
+});

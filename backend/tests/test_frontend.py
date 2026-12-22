@@ -40,6 +40,13 @@ def test_vercel_forwards_the_api_and_adds_the_secret():
     }]
 
 
+def test_only_api_addresses_are_forwarded():
+    [route] = json.loads((INDEX.parent / "vercel.json").read_text(encoding="utf-8"))["routes"]
+    forwarded = ["/api/health", "/api/commit", "/api/execute", "/api/git-guide", "/api/issues"]
+    static = ["/", "/index.html", "/favicon.ico", "/style.css", "/images/api/logo.png", "/apiary", "/docs/api/x"]
+    assert [path for path in forwarded + static if re.fullmatch(route["src"], path)] == forwarded
+
+
 def test_the_page_does_not_mention_the_secret():
     assert not re.search(r"origin.?secret", INDEX.read_text(encoding="utf-8"), re.IGNORECASE)
 

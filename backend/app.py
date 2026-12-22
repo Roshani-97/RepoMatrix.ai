@@ -85,10 +85,12 @@ def visitor_address():
     """Return the address whose requests are counted together."""
     if not request_state.get("from_vercel"):
         return get_remote_address()
-    # Vercel sets this header to the visitor's address. It is only believed because the secret
-    # has proved that the request came from Vercel.
+    # Vercel replaces X-Forwarded-For with the visitor's address, and each proxy after it adds
+    # an address to the end. So the first entry is the visitor. This is only safe because the
+    # secret has proved that Vercel wrote it: anyone else could put any address there.
+    first = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
     try:
-        return str(ipaddress.ip_address(request.headers.get("X-Vercel-Forwarded-For", "").strip()))
+        return str(ipaddress.ip_address(first))
     except ValueError:
         app.logger.warning("Vercel sent no usable visitor address")
         return "unknown visitor"
