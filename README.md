@@ -96,6 +96,6 @@ E2B_API_KEY=your_e2b_key
 
 - **Frontend**: HTML, CSS, Vanilla JS
 - **Backend**: Python, Flask
-- **AI**: Groq (Llama 3.3)
+- **AI**: Groq (`openai/gpt-oss-120b` by default, set with `GROQ_MODEL`)
 - **Search**: Tavily API
 - **Code Execution**: E2B Sandbox

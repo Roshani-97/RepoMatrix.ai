@@ -19,6 +19,11 @@ groq_key = os.getenv("GROQ_API_KEY")
 tavily_key = os.getenv("TAVILY_API_KEY")
 e2b_key = os.getenv("E2B_API_KEY")
 
+# Groq retires models regularly, so the model is configuration, not code.
+groq_model = os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b"
+# Only reasoning models accept this. Set it to an empty string for other models.
+groq_reasoning_effort = os.getenv("GROQ_REASONING_EFFORT", "low")
+
 g = Github(github_token)
 groq_client = Groq(api_key=groq_key)
 tavily_client = TavilyClient(api_key=tavily_key)
@@ -328,6 +333,54 @@ def execute_code_proof(commit):
         return {"error": str(e), "available": False}
 
 
+def ask_groq(prompt, temperature):
+    """Send one prompt to Groq and return the answer text."""
+    options = {}
+    if groq_reasoning_effort:
+        options["reasoning_effort"] = groq_reasoning_effort
+
+    response = groq_client.chat.completions.create(
+        model=groq_model,
+        messages=[{"role": "user", "content": prompt}],
+        # Hidden reasoning counts towards this limit, so leave room for the answer.
+        max_tokens=2000,
+        temperature=temperature,
+        **options
+    )
+    choice = response.choices[0]
+    if not choice.message.content:
+        raise ValueError(f"Groq returned no answer (finish_reason={choice.finish_reason})")
+    return choice.message.content
+
+
+def parse_explanation(response_text):
+    """Turn the labelled text answer into a dictionary."""
+    result = {"problem": "", "thinking": "", "bug_before": "", "still_relevant": "", "lesson": ""}
+    current_key = None
+
+    for line in response_text.strip().split("\n"):
+        line = clean_markdown(line.strip())
+        if line.upper().startswith("PROBLEM:"):
+            current_key = "problem"
+            result["problem"] = line.split(":", 1)[-1].strip()
+        elif line.upper().startswith("THINKING:"):
+            current_key = "thinking"
+            result["thinking"] = line.split(":", 1)[-1].strip()
+        elif line.upper().startswith("BUG_BEFORE:"):
+            current_key = "bug_before"
+            result["bug_before"] = line.split(":", 1)[-1].strip()
+        elif line.upper().startswith("STILL_RELEVANT:"):
+            current_key = "still_relevant"
+            result["still_relevant"] = line.split(":", 1)[-1].strip()
+        elif line.upper().startswith("LESSON:"):
+            current_key = "lesson"
+            result["lesson"] = line.split(":", 1)[-1].strip()
+        elif line and current_key:
+            result[current_key] += " " + line
+
+    return {key: value.strip() for key, value in result.items()}
+
+
 def explain_with_groq(commit, web_evidence):
     files_summary = ""
     for f in commit["files_changed"][:3]:
@@ -369,37 +422,8 @@ STILL_RELEVANT: (start with yes or no + 1 sentence: is this approach still valid
 
 LESSON: (1 sentence: what can a beginner developer learn from this commit?)"""
 
-    response = groq_client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
-        messages=[{"role": "user", "content": prompt}],
-        max_tokens=800,
-        temperature=0.3
-    )
-
-    response_text = response.choices[0].message.content
-    result = {"problem": "", "thinking": "", "bug_before": "", "still_relevant": "", "lesson": "", "model": "Llama 3.3 70B via Groq"}
-    current_key = None
-
-    for line in response_text.strip().split("\n"):
-        line = clean_markdown(line.strip())
-        if line.upper().startswith("PROBLEM:"):
-            current_key = "problem"
-            result["problem"] = line.split(":", 1)[-1].strip()
-        elif line.upper().startswith("THINKING:"):
-            current_key = "thinking"
-            result["thinking"] = line.split(":", 1)[-1].strip()
-        elif line.upper().startswith("BUG_BEFORE:"):
-            current_key = "bug_before"
-            result["bug_before"] = line.split(":", 1)[-1].strip()
-        elif line.upper().startswith("STILL_RELEVANT:"):
-            current_key = "still_relevant"
-            result["still_relevant"] = line.split(":", 1)[-1].strip()
-        elif line.upper().startswith("LESSON:"):
-            current_key = "lesson"
-            result["lesson"] = line.split(":", 1)[-1].strip()
-        elif line and current_key:
-            result[current_key] += " " + line
-
+    result = parse_explanation(ask_groq(prompt, temperature=0.3))
+    result["model"] = f"{groq_model} via Groq"
     return result
 
 
@@ -432,14 +456,7 @@ Write 3 to 4 sentences with actual steps to use {concept}. Write commands in pla
 PRO TIP:
 Write exactly 1 sentence with the most important thing a beginner must know about {concept}."""
 
-    response = groq_client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
-        messages=[{"role": "user", "content": prompt}],
-        max_tokens=700,
-        temperature=0.4
-    )
-
-    raw = clean_markdown(response.choices[0].message.content)
+    raw = clean_markdown(ask_groq(prompt, temperature=0.4))
     sections = {"what_it_is": "", "why_it_matters": "", "how_to_use_it": "", "pro_tip": ""}
     current = None
 
@@ -632,7 +649,7 @@ def health():
     return jsonify({
         "status": "running",
         "supports": ["GitHub", "GitLab"],
-        "ai": "Groq + Llama 3.3",
+        "ai": f"Groq ({groq_model})",
         "search": "Tavily",
         "sandbox": "E2B configured" if e2b_key else "E2B not configured — add E2B_API_KEY to .env",
         "modes": ["commit-analyzer", "git-guide", "issue-finder"]
