@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
 
-// respond(url) returns the JSON for a request, or throws to simulate a failure.
+// respond(url, options) returns the JSON for a request, or throws to simulate a failure.
 function loadPage(respond) {
   const elements = {};
   const timers = [];
@@ -30,7 +30,7 @@ function loadPage(respond) {
     setTimeout(run, delay) { timers.push({ run, delay }); },
     setInterval(run, delay) { timers.push({ run, delay }); },
     URL, URLSearchParams,
-    fetch: async url => ({ json: async () => respond(url) }),
+    fetch: async (url, options) => ({ json: async () => respond(url, options) }),
   });
   vm.runInContext(script, page);
   const text = id => page.document.getElementById(id).textContent;

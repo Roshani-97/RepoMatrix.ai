@@ -1584,6 +1584,13 @@
       }, 4000);
     }
 
+    // Accepts a full address, one without https://, or just owner/repo/commit/sha.
+    function completeUrl(url) {
+      if (/^https?:\/\//i.test(url)) return url;
+      if (/^(www\.)?(github|gitlab)\.com\//i.test(url)) return 'https://' + url;
+      return 'https://github.com/' + url;
+    }
+
     // ── Analyze Commit ────────────────────────────────────────────────
     async function analyzeCommit(runCode = false) {
       const url     = document.getElementById('commitUrl').value.trim();
@@ -1594,8 +1601,7 @@
         return;
       }
 
-      let fullUrl = url;
-      if (!url.startsWith('http')) fullUrl = 'https://github.com/' + url;
+      const fullUrl = completeUrl(url);
 
       const btnA = document.getElementById('btnAnalyze');
       const btnE = document.getElementById('btnExecute');
