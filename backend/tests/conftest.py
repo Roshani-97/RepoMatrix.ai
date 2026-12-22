@@ -13,7 +13,7 @@ for name in ("GITHUB_TOKEN", "GROQ_API_KEY", "TAVILY_API_KEY", "E2B_API_KEY"):
     os.environ[name] = "test-key"
 os.environ["GROQ_MODEL"] = "test-model"
 os.environ["GROQ_REASONING_EFFORT"] = "low"
-for name in ("ALLOWED_ORIGINS", "TRUSTED_PROXY_COUNT", "DAILY_ANALYSIS_LIMIT", "DAILY_GUIDE_LIMIT", "DAILY_RUN_LIMIT"):
+for name in ("ALLOWED_ORIGINS", "ORIGIN_SECRET", "RENDER", "DAILY_ANALYSIS_LIMIT", "DAILY_GUIDE_LIMIT", "DAILY_RUN_LIMIT"):
     os.environ[name] = ""
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))

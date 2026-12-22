@@ -31,7 +31,7 @@ def test_health_is_not_limited(client):
     assert all(client.get("/api/health").status_code == 200 for _ in range(40))
 
 
-def test_forwarded_header_is_ignored_unless_a_proxy_is_trusted(client):
+def test_forwarded_header_is_ignored_without_the_shared_secret(client):
     for n in range(5):
         client.post("/api/commit", json={}, headers={"X-Forwarded-For": f"9.9.9.{n}"})
     assert client.post("/api/commit", json={}, headers={"X-Forwarded-For": "9.9.9.9"}).status_code == 429

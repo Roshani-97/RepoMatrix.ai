@@ -1,4 +1,4 @@
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, g as request_state, jsonify, request, send_from_directory
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
@@ -10,8 +10,9 @@ from limits import RateLimitItemPerDay
 from tavily import TavilyClient
 from urllib.parse import urlparse
 from werkzeug.exceptions import HTTPException
-from werkzeug.middleware.proxy_fix import ProxyFix
 import base64
+import hmac
+import ipaddress
 import itertools
 import os
 import re
@@ -51,15 +52,51 @@ def allow_origins(flask_app, origins):
 
 allow_origins(app, os.getenv("ALLOWED_ORIGINS") or "")
 
-# Behind proxies every request seems to come from the proxy, and the visitor's address is in
-# X-Forwarded-For. Visitors can fake that header, so only trust it for a known proxy count.
-proxy_count = int(os.getenv("TRUSTED_PROXY_COUNT") or 0)
-if proxy_count:
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=proxy_count)
+# In production, visitors reach this server through Vercel, which adds a secret header to every
+# request it forwards. Without that check, anyone could call the Render address directly and
+# claim to be any visitor.
+origin_secret = (os.getenv("ORIGIN_SECRET") or "").strip()
+on_render = bool(os.getenv("RENDER"))  # Render always sets this
+if on_render and not origin_secret:
+    app.logger.error("ORIGIN_SECRET is not set, so every API request will be refused")
+
+# Render's health check cannot send the secret, and the page itself contains nothing private.
+PUBLIC_ENDPOINTS = ("health", "frontend")
+
+
+@app.before_request
+def require_vercel():
+    """Refuse requests that did not come through Vercel. New routes are protected by default."""
+    if request.endpoint in PUBLIC_ENDPOINTS:
+        return
+    if not origin_secret and not on_render:
+        return  # local development
+
+    # compare_digest takes the same time however much of a guess is right, so response times
+    # give no hints about the secret.
+    sent = request.headers.get("X-Origin-Secret", "")
+    if origin_secret and hmac.compare_digest(sent.encode(), origin_secret.encode()):
+        request_state.from_vercel = True
+        return
+    raise UserError("Please use this service through the RepoMatrix.ai website.", 403)
+
+
+def visitor_address():
+    """Return the address whose requests are counted together."""
+    if not request_state.get("from_vercel"):
+        return get_remote_address()
+    # Vercel sets this header to the visitor's address. It is only believed because the secret
+    # has proved that the request came from Vercel.
+    try:
+        return str(ipaddress.ip_address(request.headers.get("X-Vercel-Forwarded-For", "").strip()))
+    except ValueError:
+        app.logger.warning("Vercel sent no usable visitor address")
+        return "unknown visitor"
+
 
 # Counts live in memory, so they are only right with a single server process (see Procfile)
 # and start again when the server restarts. On Render's free plan that includes waking up.
-limiter = Limiter(get_remote_address, app=app, storage_uri="memory://")
+limiter = Limiter(visitor_address, app=app, storage_uri="memory://")
 visitor_limit = limiter.shared_limit("5 per minute; 20 per day", scope="paid")
 
 # How much new work to do per day for all visitors together. The defaults fit the free plans:
