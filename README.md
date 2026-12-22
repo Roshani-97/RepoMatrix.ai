@@ -22,15 +22,21 @@ pip install -r requirements.txt
 python app.py
 ```
 
-### Frontend
+Then open http://localhost:5000. Flask serves the frontend too, so there is nothing else
+to start. Opening `frontend/index.html` directly as a file does not work, because the page
+calls the API with relative URLs. On Windows, `start.bat` does all of these steps.
 
-Open `frontend/index.html` directly in browser, or use a local server:
+### Tests
 
 ```bash
-cd frontend
-python -m http.server 8080
-# Then open http://localhost:8080
+cd backend
+pip install -r requirements-dev.txt
+pytest
+cd ..
+node --test "frontend/tests/*.test.js"
 ```
+
+The tests use dummy keys and never call the real services, so they cost nothing to run.
 
 ## Deployment
 
@@ -41,13 +47,16 @@ python -m http.server 8080
 3. Set:
    - **Root Directory**: `backend`
    - **Build Command**: `pip install -r requirements.txt`
-   - **Start Command**: `gunicorn app:app --bind 0.0.0.0:$PORT`
+   - **Start Command**: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120`
 4. Add environment variables:
    - `GITHUB_TOKEN`
-   - `GITLAB_TOKEN`
    - `GROQ_API_KEY`
    - `TAVILY_API_KEY`
    - `E2B_API_KEY` (optional, for code execution)
+   - `TRUSTED_PROXY_COUNT` (so rate limits see each visitor's address, not Vercel's)
+
+Render reads the Python version from `.python-version`. The other optional settings are
+described in `backend/.env.example`.
 
 ### Frontend - Vercel
 
@@ -58,17 +67,8 @@ python -m http.server 8080
    - **Root Directory**: `frontend`
    - **Build Command**: (leave empty)
    - **Output Directory**: (leave empty)
-4. Add rewrite for API:
-   ```json
-   {
-     "rewrites": [
-       {
-         "source": "/api/(.*)",
-         "destination": "https://your-render-url.onrender.com/api/$1"
-       }
-     ]
-   }
-   ```
+4. Check that `destination` in `frontend/vercel.json` is your own Render URL. Vercel uses it
+   to forward `/api` requests to the backend.
 
 ## API Endpoints
 
@@ -86,16 +86,32 @@ Create a `.env` file in the backend directory:
 
 ```env
 GITHUB_TOKEN=your_github_token
-GITLAB_TOKEN=your_gitlab_token
 GROQ_API_KEY=your_groq_key
 TAVILY_API_KEY=your_tavily_key
 E2B_API_KEY=your_e2b_key
+GROQ_MODEL=openai/gpt-oss-120b
+GROQ_REASONING_EFFORT=low
 ```
+
+## Usage limits
+
+The defaults keep the app inside the free Groq and Tavily plans:
+
+- Each visitor: 5 requests a minute and 20 a day.
+- Everyone together, per day: 15 new analyses, 30 new guides and 15 code runs.
+- Results are remembered for 24 hours, so repeat requests are fast and use no AI or search quota.
+  The app first checks that the exact commit is still public in the same repository, and shows
+  nothing if it cannot check.
+- Very large commits are shortened, and the page says so.
+
+The counts and remembered results are kept in memory. They are lost when the server restarts,
+and Render's free plan restarts it after 15 idle minutes. The daily numbers are therefore a
+strong brake, not a guarantee. The quotas set by Groq, Tavily and E2B are the final limit.
 
 ## Tech Stack
 
 - **Frontend**: HTML, CSS, Vanilla JS
 - **Backend**: Python, Flask
-- **AI**: Groq (Llama 3.3)
+- **AI**: Groq (`openai/gpt-oss-120b` by default, set with `GROQ_MODEL`)
 - **Search**: Tavily API
 - **Code Execution**: E2B Sandbox
