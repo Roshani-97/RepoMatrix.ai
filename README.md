@@ -32,9 +32,11 @@ calls the API with relative URLs. On Windows, `start.bat` does all of these step
 cd backend
 pip install -r requirements-dev.txt
 pytest
+cd ..
+node --test frontend/tests/escaping.test.js
 ```
 
-The tests use dummy keys and block network access, so they cost nothing to run.
+The tests use dummy keys and never call the real services, so they cost nothing to run.
 
 ## Deployment
 

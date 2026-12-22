@@ -12,7 +12,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 | Group | Contents | Status |
 |---|---|---|
 | 1. Works locally | Model replacement, tasks 1 and 2, pytest setup, remove invented stats | COMPLETED (not pushed) |
-| 2. Safe to expose | XSS, false execution success, tasks 8, 12, 13, 14, 16, 18 | NOT STARTED |
+| 2. Safe to expose | XSS, false execution success, tasks 8, 12, 13, 14, 16, 18 | COMPLETED locally (not pushed); tasks 16 and 18 need a production check |
 | 3. Deploy | Tasks 3, 4, 5, 6, 7 | NOT STARTED |
 | 4. Finish | Tasks 9, 10, 11, 15, 17, then phases 4 and 5 | NOT STARTED |
 
@@ -32,29 +32,29 @@ deployment, because a public URL lets anyone spend the project's API quota.
 
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
-| 8 | Strip every `+`; run Python files only | NOT STARTED | | Bug reproduced offline |
+| 8 | Strip every `+`; run Python files only | COMPLETED | `app.py`, `test_sandbox.py` | Tested offline and in a real E2B sandbox. Runs all added lines of the first two Python files |
 | 9 | PR commit URLs, GitLab subgroups | NOT STARTED | | Bug reproduced offline. Also: `github.com/...` without `https://` fails |
 | 10 | GitLab additions/deletions | NOT STARTED | | Bug reproduced: counted 1 instead of 2 |
 | 11 | `issue.repository` extra API calls | NOT STARTED | | Use `repository_url`. Baseline: one live search took 9.5s |
-| 12 | Validate request bodies | NOT STARTED | | Reproduced: `null`, list, non-string URL give a 500 |
-| 13 | Timeouts on `requests.get` | NOT STARTED | | Both GitLab calls lack one |
-| 14 | Friendly errors, server-side logging | NOT STARTED | | Routes return raw `str(e)` |
+| 12 | Validate request bodies | COMPLETED | `app.py`, `test_api_safety.py` | Bad bodies give 400, oversized ones 413. URLs, SHAs, concepts and languages are checked before any external call |
+| 13 | Timeouts on `requests.get` | COMPLETED | `app.py`, `test_api_safety.py` | 15s for GitLab, GitHub and Tavily; 30s for Groq. PyGithub retries are off because they can sleep until a rate limit resets |
+| 14 | Friendly errors, server-side logging | COMPLETED | `app.py`, `test_api_safety.py` | One set of error handlers. Seven failure types tested: details appear in the log and never in the response |
 | 15 | Check `CONCEPT_VIDEOS` | IN PROGRESS | | All 6 exist; 5 name the wrong channel and 1 has the wrong title. Durations unchecked |
 
 ## Phase 3: Protect the keys
 
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
-| 16 | Flask-Limiter | NOT STARTED | | Must identify real visitor IPs behind the Vercel proxy |
+| 16 | Flask-Limiter | NEEDS VERIFICATION | `app.py`, `Procfile`, `test_limits.py` | Per visitor: 5 per minute and 20 per day. Everyone together: `DAILY_REQUEST_LIMIT` (100). Works locally. After deployment, set and check `TRUSTED_PROXY_COUNT` so that visitors are told apart |
 | 17 | Cache repeat commits | NOT STARTED | | |
-| 18 | Restrict CORS | NOT STARTED | | Any origin is currently allowed |
+| 18 | Restrict CORS | NEEDS VERIFICATION | `app.py`, `test_limits.py` | No other site is allowed by default; `ALLOWED_ORIGINS` adds some. Check in production |
 | 19 | Scan repo and history for tokens | COMPLETED | | 2026-12-22: all blobs in history plus one unreferenced commit scanned; no real secrets found; `.env` never committed |
 
 ## Phase 4: Show good engineering
 
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
-| 20 | pytest suite | IN PROGRESS | `backend/tests/` | 12 tests: Groq parser and client, frontend URLs, health, issue finder. Network is blocked in tests. Still to do: URL parsing, commit and guide endpoints |
+| 20 | pytest suite | IN PROGRESS | `backend/tests/`, `frontend/tests/` | 75 Python tests and 5 JavaScript tests. Still to do: PR and subgroup URLs (task 9), successful commit and guide endpoints |
 | 21 | GitHub Actions | NOT STARTED | | |
 | 22 | Small, clear commits and PRs | IN PROGRESS | | Ongoing practice |
 | 23 | Full README | NOT STARTED | | |
@@ -85,11 +85,11 @@ deployment, because a public URL lets anyone spend the project's API quota.
 | Groq model `llama-3.3-70b-versatile` retired on 2026-08-16 | 1 | COMPLETED |
 | Homepage statistics were invented | 1 | COMPLETED |
 | Issue finder never returned results (`per_page` became a search qualifier) | 1 | COMPLETED |
-| E2B failures shown as successes (`execution.error` ignored) | 2 | NOT STARTED |
-| XSS: unescaped AI text, errors, URLs; `escapeHtml` ignores quotes | 2 | NOT STARTED |
-| Make sure visitors can only reach public repositories | 2 | IN PROGRESS |
-| Missing Tavily key stops the whole app from starting | 2 | NOT STARTED |
-| gunicorn's 30s default timeout may kill slow requests | 3 | NOT STARTED |
+| E2B failures shown as successes (`execution.error` ignored) | 2 | COMPLETED |
+| XSS: unescaped AI text, errors, URLs; `escapeHtml` ignores quotes | 2 | COMPLETED |
+| Make sure visitors can only reach public repositories | 2 | COMPLETED: private GitHub repos are refused, and GitLab is called without a token |
+| Missing Tavily or Groq key stops the whole app from starting | 2 | COMPLETED |
+| gunicorn's 30s default timeout may kill slow requests | 3 | NEEDS VERIFICATION: `Procfile` now uses 120s, one process, four threads |
 | "Try" links fill in a URL with no commit SHA | 4 | NOT STARTED |
 
 ## Deployment status
@@ -99,7 +99,7 @@ Not deployed.
 ## Manual actions for the project owner
 
 - [ ] Review the API credentials
-- [ ] Add `E2B_API_KEY` to `backend/.env` (needed for Run Code)
+- [x] Add `E2B_API_KEY` to `backend/.env`
 - [ ] Render and Vercel sign-in, and entering keys there
 - [ ] Label the evaluation commits
 - [ ] Record the walkthrough video
@@ -110,6 +110,10 @@ Not deployed.
 - **2026-12-22:** The Groq model is set by `GROQ_MODEL` (default `openai/gpt-oss-120b`), because Groq retires models regularly.
 - **2026-12-22:** Low reasoning effort with a 2,000-token limit. Hidden reasoning uses the token limit; with the old settings 1 of 4 trial answers was cut off, with the new settings 0 of 4.
 - **2026-12-22:** Flask serves the page locally so that relative URLs work the same in development and production.
+- **2026-12-22:** GitLab is called without a token, so only public projects can be read.
+- **2026-12-22:** Sandboxes run without internet access. Checked against an open sandbox: no data gets out.
+- **2026-12-22:** Rate limits are kept in memory, so the server must run as one process. They reset when it restarts. The daily total exists because limits per visitor can be avoided by changing address.
+- **2026-12-22:** "Execution proof" is now called "code execution". Running loose added lines does not prove a commit works.
 
 ## Changelog
 
@@ -122,3 +126,11 @@ Not deployed.
 - Removed the invented homepage statistics.
 - Fixed the issue finder, which had never returned results.
 - Added the first 12 tests.
+
+Group 2:
+
+- Added request validation, friendly errors with server-side logging, and timeouts.
+- Refused private repositories and stopped using the GitLab token.
+- Fixed sandbox crashes being reported as successes; only Python files run now.
+- Escaped all API data in the page and blocked unsafe links.
+- Added rate limits, a daily total and an allowlist for other websites.
