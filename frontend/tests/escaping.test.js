@@ -2,40 +2,12 @@
 // Run with: node --test frontend/tests/escaping.test.js
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
+const { loadPage: load } = require('./page');
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
 const EVIL = `"><img src=x onerror=alert(1)>' onmouseover='alert(1)`;
 const EVIL_URL = 'javascript:alert(1)';
 
-function loadPage(response) {
-  const elements = {};
-  // Accepts any canvas call the page makes and does nothing.
-  const canvasContext = new Proxy({}, {
-    get: () => () => ({ addColorStop() {} }),
-    set: () => true,
-  });
-  const element = () => ({
-    value: 'x', innerHTML: '', textContent: '', style: {}, classList: { add() {}, remove() {} },
-    addEventListener() {}, getContext: () => canvasContext,
-  });
-  const page = vm.createContext({
-    document: {
-      getElementById: id => (elements[id] ??= element()),
-      querySelectorAll: () => [],
-    },
-    window: { addEventListener() {}, innerWidth: 800, innerHeight: 600 },
-    innerWidth: 800, innerHeight: 600,
-    requestAnimationFrame() {}, setTimeout() {}, setInterval() {}, clearInterval() {},
-    URL, URLSearchParams,
-    fetch: async () => ({ json: async () => response }),
-  });
-  vm.runInContext(script, page);
-  return { page, output: () => elements.results.innerHTML };
-}
+const loadPage = response => load(async () => response);
 
 function assertSafe(output) {
   assert.ok(output.includes('&lt;img'), 'the hostile text should be shown, escaped');

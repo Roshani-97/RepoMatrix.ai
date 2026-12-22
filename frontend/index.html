@@ -1531,13 +1531,45 @@
       'Building your explanation…',
     ];
 
+    const CONNECTION_ERROR = `<div class="error-box">
+      Could not reach the server. It may still be starting up, so please wait a minute and try again.
+    </div>`;
+
+    // Render's free plan puts the server to sleep after 15 idle minutes, and waking it
+    // takes about a minute. The health check answers instantly when the server is awake.
+    let serverAwake = false;
+
+    async function checkServer() {
+      serverAwake = false;
+      try {
+        const r = await fetch('/api/health');
+        serverAwake = (await r.json()).status === 'running';
+      } catch { /* The request the visitor made will report the problem. */ }
+      if (serverAwake) setWakeNotice('');
+    }
+
+    function setWakeNotice(text) {
+      const el = document.getElementById('wakeNotice');
+      if (el) el.textContent = text;
+    }
+
+    checkServer(); // Start waking the server while the visitor is still typing.
+
     function showLoading(msg) {
       document.getElementById('results').innerHTML = `
         <div class="loading">
           <div class="spinner"></div>
           <p style="font-size: 12px;">${escapeHtml(msg || steps[0])}</p>
           <p class="loading-step" id="loadingStep"></p>
+          <p id="wakeNotice" role="status" style="font-size: 12px; color: var(--text2);"></p>
         </div>`;
+
+      checkServer();
+      setTimeout(() => {
+        if (!serverAwake) {
+          setWakeNotice('The server is waking up after a quiet period. This can take about a minute, and your request will continue on its own.');
+        }
+      }, 4000);
     }
 
     // ── Analyze Commit ────────────────────────────────────────────────
@@ -1562,6 +1594,7 @@
       showLoading(steps[0]);
       let si = 0;
       const iv = setInterval(() => {
+        if (!serverAwake) return;
         si = Math.min(si + 1, steps.length - 1);
         const el = document.getElementById('loadingStep');
         if (el) el.textContent = steps[si];
@@ -1582,11 +1615,7 @@
         renderCommitResults(data);
       } catch (err) {
         clearInterval(iv);
-        results.innerHTML = `
-          <div class="error-box">
-            Could not connect to backend. Make sure Flask is running.<br><br>
-            Run: <code>python app.py</code> in your backend folder.
-          </div>`;
+        results.innerHTML = CONNECTION_ERROR;
       } finally {
         btnA.disabled = false;
         btnA.textContent = 'ANALYZE WHY';
@@ -1922,7 +1951,7 @@
           </div>`;
 
       } catch (err) {
-        results.innerHTML = '<div class="error-box">Could not connect to backend.</div>';
+        results.innerHTML = CONNECTION_ERROR;
       } finally {
         btn.disabled    = false;
         btn.textContent = 'LEARN THIS CONCEPT';
@@ -1986,7 +2015,7 @@
           </div>`;
 
       } catch {
-        results.innerHTML = '<div class="error-box">Could not connect to backend.</div>';
+        results.innerHTML = CONNECTION_ERROR;
       } finally {
         btn.disabled    = false;
         btn.textContent = 'FIND ISSUES';
