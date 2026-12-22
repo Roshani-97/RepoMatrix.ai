@@ -9,6 +9,7 @@ from tavily import TavilyClient
 from urllib.parse import urlparse
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
+import itertools
 import os
 import re
 import textwrap
@@ -64,6 +65,13 @@ total_limit = limiter.shared_limit(lambda: daily_total, scope="total", key_func=
 # Seconds to wait for each external service, so a slow one cannot hold a request forever.
 HTTP_TIMEOUT = 15
 AI_TIMEOUT = 30
+
+# Anyone can submit a huge commit, so limit how much of one is loaded and sent to the AI.
+# Groq's free plan allows 8,000 tokens a minute, and one token is roughly 3 or 4 characters.
+MAX_FILES = 30
+MAX_PATCH_CHARS = 20_000
+MAX_MESSAGE_CHARS = 2_000
+MAX_AI_DIFF_CHARS = 6_000
 
 # retry=None: by default PyGithub sleeps until a rate limit resets, which can take an hour.
 g = Github(auth=Auth.Token(github_token) if github_token else None, timeout=HTTP_TIMEOUT, retry=None)
@@ -217,7 +225,23 @@ def clean_markdown(text):
 
 def load_commit(url):
     host, _ = split_repo_url(url)
-    return parse_github_commit(url) if host == "github.com" else parse_gitlab_commit(url)
+    commit = parse_github_commit(url) if host == "github.com" else parse_gitlab_commit(url)
+    return limit_commit(commit)
+
+
+def limit_commit(commit):
+    """Shorten a very large commit, and record that it was shortened."""
+    files = commit["files_changed"]
+    commit["shortened"] = len(files) > MAX_FILES or len(commit["message"]) > MAX_MESSAGE_CHARS
+    commit["files_changed"] = files[:MAX_FILES]
+    commit["message"] = commit["message"][:MAX_MESSAGE_CHARS]
+    commit["author"] = commit["author"][:100]
+
+    for f in commit["files_changed"]:
+        f["patch_shortened"] = len(f["patch"]) > MAX_PATCH_CHARS
+        f["patch"] = f["patch"][:MAX_PATCH_CHARS]
+        commit["shortened"] = commit["shortened"] or f["patch_shortened"]
+    return commit
 
 
 def parse_github_commit(url):
@@ -227,10 +251,11 @@ def parse_github_commit(url):
     owner, repo_name = parts[0], parts[1]
     sha = check_sha(parts[3])
 
-    commit = get_public_repo(owner, repo_name).get_commit(sha)
+    # Ask for one file more than we keep, which shows whether there were more.
+    commit = get_public_repo(owner, repo_name).get_commit(sha, commit_files_per_page=MAX_FILES + 1)
 
     files_changed = []
-    for file in commit.files:
+    for file in itertools.islice(commit.files, MAX_FILES + 1):
         files_changed.append({
             "filename": file.filename,
             "status": file.status,
@@ -416,13 +441,17 @@ def extract_added_python(commit):
         added = [line[1:] for line in (f.get("patch") or "").split("\n") if line.startswith("+")]
         code = textwrap.dedent("\n".join(added))
         if code.strip():
-            snippets.append({"file": f["filename"], "code": code})
+            snippets.append({"file": f["filename"], "code": code, "shortened": f.get("patch_shortened", False)})
     return snippets[:2]
 
 
 def run_snippet(sandbox, snippet):
     code = snippet["code"]
     result = {"file": snippet["file"], "code": code[:200]}
+
+    if snippet["shortened"]:
+        return {**result, "success": None, "skipped": True,
+                "output": "Skipped: This file is too large to load completely."}
 
     image_patterns = ["matplotlib", "plt.", "plot(", "sns.", " PIL ", "Image.open", "cv2."]
     if any(pattern in code for pattern in image_patterns):
@@ -507,12 +536,24 @@ def parse_explanation(response_text):
     return {key: value.strip() for key, value in result.items()}
 
 
-def explain_with_groq(commit, web_evidence):
-    files_summary = ""
-    for f in commit["files_changed"][:3]:
-        files_summary += f"\nFile: {f['filename']} ({f['status']})\n"
+def summarize_changes(commit):
+    """Return the part of the diff to show the AI, and whether anything was left out."""
+    files = commit["files_changed"]
+    partial = commit["shortened"] or len(files) > 3
+    summary = ""
+    for f in files[:3]:
+        summary += f"\nFile: {f['filename'][:200]} ({f['status']})\n"
         if f["patch"] and f["patch"] != "Binary file or too large to display":
-            files_summary += "\n".join(f["patch"].split("\n")[:30]) + "\n"
+            lines = f["patch"].split("\n")
+            partial = partial or len(lines) > 30 or any(len(line) > 300 for line in lines[:30])
+            summary += "\n".join(line[:300] for line in lines[:30]) + "\n"
+    return summary[:MAX_AI_DIFF_CHARS], partial or len(summary) > MAX_AI_DIFF_CHARS
+
+
+def explain_with_groq(commit, web_evidence):
+    files_summary, partial = summarize_changes(commit)
+    if partial:
+        files_summary = "(Only part of this commit is shown.)\n" + files_summary
 
     evidence_context = ""
     if web_evidence:
@@ -550,6 +591,7 @@ LESSON: (1 sentence: what can a beginner developer learn from this commit?)"""
 
     result = parse_explanation(ask_groq(prompt, temperature=0.3))
     result["model"] = f"{groq_model} via Groq"
+    result["partial"] = partial
     return result
 
 

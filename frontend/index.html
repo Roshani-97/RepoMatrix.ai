@@ -680,6 +680,12 @@
       border: 1px solid rgba(240, 128, 128, 0.25);
     }
 
+    .note {
+      font-size: 12px;
+      color: var(--text2);
+      margin-bottom: 12px;
+    }
+
     /* ── Lesson Box ── */
     .lesson-box {
       padding: 16px;
@@ -1707,7 +1713,7 @@
       if (exec) {
         if (exec.available && exec.results) {
           execHtml = `
-            <p style="font-size:12px; color:var(--text3); margin-bottom:12px;">
+            <p class="note">
               Only the lines this commit added were run, without the rest of the project.
               A failure here often means missing context, not a broken commit.
             </p>
@@ -1742,6 +1748,7 @@
               <span class="meta-pill">date: <span>${escapeHtml(c.date)}</span></span>
               <span class="meta-pill">+${escapeHtml(c.total_additions)} / -${escapeHtml(c.total_deletions)}</span>
             </div>
+            ${c.shortened ? '<p class="note">This is a large commit, so only part of it was loaded.</p>' : ''}
             <div class="commit-message">${escapeHtml(c.message)}</div>
             <div class="file-list">${filesHtml}</div>
           </div>
@@ -1754,6 +1761,7 @@
             <span class="card-tag">Groq</span>
           </div>
           <div class="card-body">
+            ${e.partial ? '<p class="note">The AI saw only part of these changes, so treat this as a best guess.</p>' : ''}
             <div class="why-grid">
               <div class="why-item">
                 <div class="why-label" style="color:#7c6af7">the problem</div>

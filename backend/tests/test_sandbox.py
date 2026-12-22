@@ -24,8 +24,9 @@ def sandbox(monkeypatch):
 
 def test_every_plus_is_stripped_and_indentation_is_kept():
     patch = "@@ -1,2 +1,3 @@\n context\n-old = 1\n+def f():\n+    return 1\n+\n+++i"
-    code = app_module.extract_added_python(commit_with(("a.py", patch)))
-    assert code == [{"file": "a.py", "code": "def f():\n    return 1\n\n++i"}]
+    [snippet] = app_module.extract_added_python(commit_with(("a.py", patch)))
+    assert snippet["file"] == "a.py"
+    assert snippet["code"] == "def f():\n    return 1\n\n++i"
 
 
 def test_indented_additions_are_moved_to_the_left_margin():
