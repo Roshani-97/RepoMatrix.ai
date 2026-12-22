@@ -13,7 +13,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 |---|---|---|
 | 1. Works locally | Model replacement, tasks 1 and 2, pytest setup, remove invented stats | COMPLETED (not pushed) |
 | 2. Safe to expose | XSS, false execution success, tasks 8, 12, 13, 14, 16, 18 | COMPLETED locally (not pushed); tasks 16 and 18 need a production check |
-| 3. Deploy | Tasks 3, 4, 5, 6, 7 | NOT STARTED |
+| 3. Deploy | Tasks 3, 4, 5, 6, 7 | IN PROGRESS: local parts done, waiting for approval to push and deploy |
 | 4. Finish | Tasks 9, 10, 11, 15, 17, then phases 4 and 5 | NOT STARTED |
 
 ## Phase 1: Make it work and get it live
@@ -22,10 +22,10 @@ deployment, because a public URL lets anyone spend the project's API quota.
 |---|---|---|---|---|
 | 1 | Relative `/api/...` URLs | COMPLETED | `frontend/index.html`, `backend/app.py` | All 3 replaced; test guards against `localhost`; all modes run in the browser. Flask now serves the page at `/` locally |
 | 2 | Pin `requirements.txt` | COMPLETED | `requirements.txt`, `requirements-dev.txt`, `start.bat` | Clean Python 3.12 environment; `pip check` clean; every pin has a Linux wheel. Render must use Python 3.12 (task 3) |
-| 3 | Redeploy backend on Render | NOT STARTED | | Configured URL returned 404 `no-server` on 2026-12-22 |
-| 4 | Point `vercel.json` at the real backend, redeploy | BLOCKED | | Needs task 3. Also check `build_command`; Vercel documents `buildCommand` |
+| 3 | Redeploy backend on Render | BLOCKED | `Procfile`, `.python-version` | Needs approval to push, then Render sign-in. Python 3.12 is pinned; check the version in the build log. `repomatrix-backend.onrender.com` still returned 404 `no-server` on 2026-12-22 |
+| 4 | Point `vercel.json` at the real backend, redeploy | BLOCKED | `frontend/vercel.json`, `frontend/.vercelignore` | Three invalid fields removed; the file now passes the official Vercel schema. The backend URL cannot be confirmed until task 3 creates the service |
 | 5 | Test `/api/health` and each mode live | BLOCKED | | Needs tasks 3 and 4 |
-| 6 | Cold-start loading message | NOT STARTED | | |
+| 6 | Cold-start loading message | NEEDS VERIFICATION | `frontend/index.html`, `frontend/tests/loading.test.js` | Works in the browser with a simulated 12s wake-up. Check against a real Render cold start |
 | 7 | Live link in README, then resume | BLOCKED | | Needs task 5 |
 
 ## Phase 2: Fix the bugs
@@ -54,7 +54,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
-| 20 | pytest suite | IN PROGRESS | `backend/tests/`, `frontend/tests/` | 75 Python tests and 5 JavaScript tests. Still to do: PR and subgroup URLs (task 9), successful commit and guide endpoints |
+| 20 | pytest suite | IN PROGRESS | `backend/tests/`, `frontend/tests/` | 77 Python tests and 11 JavaScript tests. Still to do: PR and subgroup URLs (task 9), successful commit and guide endpoints |
 | 21 | GitHub Actions | NOT STARTED | | |
 | 22 | Small, clear commits and PRs | IN PROGRESS | | Ongoing practice |
 | 23 | Full README | NOT STARTED | | |
@@ -114,6 +114,7 @@ Not deployed.
 - **2026-12-22:** Sandboxes run without internet access. Checked against an open sandbox: no data gets out.
 - **2026-12-22:** Rate limits are kept in memory, so the server must run as one process. They reset when it restarts. The daily total exists because limits per visitor can be avoided by changing address.
 - **2026-12-22:** "Execution proof" is now called "code execution". Running loose added lines does not prove a commit works.
+- **2026-12-22:** The page pings `/api/health` when it opens and with each request. This wakes the server early, and the wake-up notice only appears if the ping takes longer than 4 seconds.
 
 ## Changelog
 
@@ -134,3 +135,9 @@ Group 2:
 - Fixed sandbox crashes being reported as successes; only Python files run now.
 - Escaped all API data in the page and blocked unsafe links.
 - Added rate limits, a daily total and an allowlist for other websites.
+
+Group 3, local parts:
+
+- Added a notice for slow server wake-ups and replaced the developer-only connection error.
+- Fixed `vercel.json` and stopped the frontend tests from being published.
+- Pinned Python 3.12 for Render.
