@@ -1078,7 +1078,7 @@
       <h1>Stop asking <span class="hl">what</span>.<br>Understand <span class="hl2">why</span>.</h1>
       <p class="subtitle">
         Paste any GitHub or GitLab commit URL. AI decodes the intent,
-        searches the web for evidence, and shows real execution proof.
+        searches the web for evidence, and can run the added Python in a sandbox.
       </p>
     </div>
     <div class="input-section">
@@ -1506,12 +1506,21 @@
       i.focus();
     }
 
+    // Everything from the API is untrusted, including AI answers: a commit message can
+    // tell the AI what to write. Escape it all before it goes into innerHTML.
     function escapeHtml(s) {
-      if (!s) return '';
+      if (s === null || s === undefined) return '';
       return String(s)
-        .replace(/&/g,  '&amp;')
-        .replace(/</g,  '&lt;')
-        .replace(/>/g,  '&gt;');
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    // Escaping does not stop javascript: links, so only allow web addresses.
+    function safeUrl(url) {
+      return /^https?:\/\//i.test(url) ? escapeHtml(url) : '#';
     }
 
     // ── Loading UI ────────────────────────────────────────────────────
@@ -1526,7 +1535,7 @@
       document.getElementById('results').innerHTML = `
         <div class="loading">
           <div class="spinner"></div>
-          <p style="font-size: 12px;">${msg || steps[0]}</p>
+          <p style="font-size: 12px;">${escapeHtml(msg || steps[0])}</p>
           <p class="loading-step" id="loadingStep"></p>
         </div>`;
     }
@@ -1567,7 +1576,7 @@
         const data = await r.json();
         clearInterval(iv);
         if (!data.success) {
-          results.innerHTML = `<div class="error-box">Error: ${data.error}</div>`;
+          results.innerHTML = `<div class="error-box">Error: ${escapeHtml(data.error)}</div>`;
           return;
         }
         renderCommitResults(data);
@@ -1612,9 +1621,9 @@
           <div class="file-header">
             <span class="file-name">${escapeHtml(f.filename)}</span>
             <div class="file-stats">
-              <span class="additions">+${f.additions}</span>
-              <span class="deletions">-${f.deletions}</span>
-              <span style="color:var(--text3);font-size:9px;font-family:var(--mono)">${f.status}</span>
+              <span class="additions">+${escapeHtml(f.additions)}</span>
+              <span class="deletions">-${escapeHtml(f.deletions)}</span>
+              <span style="color:var(--text3);font-size:9px;font-family:var(--mono)">${escapeHtml(f.status)}</span>
             </div>
           </div>
           ${diffHtml}`;
@@ -1641,7 +1650,7 @@
                      : i.source_type === 'docs'          ? 'Docs'
                      : 'Web';
             return `
-              <a class="evidence-item" href="${i.url}" target="_blank" rel="noopener">
+              <a class="evidence-item" href="${safeUrl(i.url)}" target="_blank" rel="noopener">
                 <span class="ev-badge ${bc}">${bl}</span>
                 <div class="ev-content">
                   <div class="ev-title">${escapeHtml(i.title)}</div>
@@ -1654,12 +1663,12 @@
       // Similar patterns HTML
       const patHtml = patterns.length
         ? patterns.map(p => `
-            <a class="pattern-item" href="${p.url}" target="_blank" rel="noopener">
+            <a class="pattern-item" href="${safeUrl(p.url)}" target="_blank" rel="noopener">
               <span class="pattern-badge pattern-gh">Similar</span>
               <div class="pattern-content">
                 <div class="pattern-title">${escapeHtml(p.title)}</div>
                 <div class="pattern-snippet">${escapeHtml(p.snippet)}</div>
-                <div class="pattern-repo">${p.repo}</div>
+                <div class="pattern-repo">${escapeHtml(p.repo)}</div>
               </div>
             </a>`).join('')
         : '<div class="no-data">No similar patterns found</div>';
@@ -1669,12 +1678,16 @@
       if (exec) {
         if (exec.available && exec.results) {
           execHtml = `
+            <p style="font-size:12px; color:var(--text3); margin-bottom:12px;">
+              Only the lines this commit added were run, without the rest of the project.
+              A failure here often means missing context, not a broken commit.
+            </p>
             <div class="execution-grid">
               ${exec.results.map(r => `
                 <div class="exec-item">
                   <div class="exec-header">
                     <span class="exec-dot ${r.skipped ? 'exec-pending' : r.success ? 'exec-success' : 'exec-fail'}"></span>
-                    <span class="exec-file">${r.file}</span>
+                    <span class="exec-file">${escapeHtml(r.file)}</span>
                   </div>
                   <div class="exec-code">${escapeHtml(r.code)}</div>
                   <div class="exec-output ${r.skipped ? 'pending' : r.success ? 'ok' : 'error'}">${escapeHtml(r.output)}</div>
@@ -1691,14 +1704,14 @@
           <div class="card-head">
             <div class="dot" style="color:#7c6af7; background:#7c6af7"></div>
             <span class="card-title" style="color:#7c6af7">commit details</span>
-            <span class="card-tag">${c.source} API</span>
+            <span class="card-tag">${escapeHtml(c.source)} API</span>
           </div>
           <div class="card-body">
             <div class="meta-row">
-              <span class="meta-pill">sha: <span>${c.sha}</span></span>
+              <span class="meta-pill">sha: <span>${escapeHtml(c.sha)}</span></span>
               <span class="meta-pill">author: <span>${escapeHtml(c.author)}</span></span>
-              <span class="meta-pill">date: <span>${c.date}</span></span>
-              <span class="meta-pill">+${c.total_additions} / -${c.total_deletions}</span>
+              <span class="meta-pill">date: <span>${escapeHtml(c.date)}</span></span>
+              <span class="meta-pill">+${escapeHtml(c.total_additions)} / -${escapeHtml(c.total_deletions)}</span>
             </div>
             <div class="commit-message">${escapeHtml(c.message)}</div>
             <div class="file-list">${filesHtml}</div>
@@ -1715,21 +1728,21 @@
             <div class="why-grid">
               <div class="why-item">
                 <div class="why-label" style="color:#7c6af7">the problem</div>
-                <div class="why-text">${e.problem || 'Analysis unavailable'}</div>
+                <div class="why-text">${escapeHtml(e.problem || 'Analysis unavailable')}</div>
               </div>
               <div class="why-item">
                 <div class="why-label" style="color:#4de8b0">developer thinking</div>
-                <div class="why-text">${e.thinking || 'Analysis unavailable'}</div>
+                <div class="why-text">${escapeHtml(e.thinking || 'Analysis unavailable')}</div>
               </div>
               <div class="why-item">
                 <div class="why-label" style="color:#f7a26a">bug before this?</div>
                 ${bugBadge}
-                <div class="why-text">${e.bug_before || 'Analysis unavailable'}</div>
+                <div class="why-text">${escapeHtml(e.bug_before || 'Analysis unavailable')}</div>
               </div>
               <div class="why-item">
                 <div class="why-label" style="color:#4de8b0">still relevant today?</div>
                 ${relBadge}
-                <div class="why-text">${e.still_relevant || 'Analysis unavailable'}</div>
+                <div class="why-text">${escapeHtml(e.still_relevant || 'Analysis unavailable')}</div>
               </div>
             </div>
           </div>
@@ -1761,7 +1774,7 @@
         <div class="card">
           <div class="card-head">
             <div class="dot" style="color:#4de8b0; background:#4de8b0"></div>
-            <span class="card-title" style="color:#4de8b0">execution proof</span>
+            <span class="card-title" style="color:#4de8b0">code execution</span>
             <span class="card-tag">E2B Sandbox</span>
           </div>
           <div class="card-body">${execHtml}</div>
@@ -1806,7 +1819,7 @@
         const data = await r.json();
 
         if (!data.success) {
-          results.innerHTML = `<div class="error-box">Error: ${data.error}</div>`;
+          results.innerHTML = `<div class="error-box">Error: ${escapeHtml(data.error)}</div>`;
           return;
         }
 
@@ -1816,9 +1829,9 @@
         const exHtml = data.real_examples && data.real_examples.length
           ? data.real_examples.map(ex => `
               <div class="example-item">
-                <div class="example-sha">${ex.sha}</div>
+                <div class="example-sha">${escapeHtml(ex.sha)}</div>
                 <div class="example-msg">${escapeHtml(ex.message)}</div>
-                <div class="example-meta">${escapeHtml(ex.author)} · ${ex.date}</div>
+                <div class="example-meta">${escapeHtml(ex.author)} · ${escapeHtml(ex.date)}</div>
               </div>`).join('')
           : '<div class="no-data">No examples found in this repository</div>';
 
@@ -1831,7 +1844,7 @@
               <span class="card-tag">YouTube</span>
             </div>
             <div class="card-body">
-              <a href="${data.video.url}" target="_blank" rel="noopener"
+              <a href="${safeUrl(data.video.url)}" target="_blank" rel="noopener"
                  style="display:flex; align-items:center; gap:14px; padding:14px;
                         background:var(--s2); border-radius:var(--r3);
                         border:1px solid var(--border); text-decoration:none;
@@ -1940,13 +1953,13 @@
         const data = await r.json();
 
         if (!data.success) {
-          results.innerHTML = `<div class="error-box">Error: ${data.error}</div>`;
+          results.innerHTML = `<div class="error-box">Error: ${escapeHtml(data.error)}</div>`;
           return;
         }
 
         const issHtml = data.issues && data.issues.length
           ? data.issues.map(issue => `
-              <a class="issue-item" href="${issue.url}" target="_blank" rel="noopener">
+              <a class="issue-item" href="${safeUrl(issue.url)}" target="_blank" rel="noopener">
                 <div>
                   <div class="issue-title">${escapeHtml(issue.title)}</div>
                   <div class="issue-body">${escapeHtml(issue.body || 'No description provided')}</div>
@@ -1955,7 +1968,7 @@
                   </div>
                 </div>
                 <div style="font-family:var(--mono); font-size:10px; color:var(--text3); margin-top:8px;">
-                  ${issue.repo} · ${issue.created}
+                  ${escapeHtml(issue.repo)} · ${escapeHtml(issue.created)}
                 </div>
               </a>`).join('')
           : '<div class="no-data">No good first issues found. Try different keywords!</div>';
@@ -1964,7 +1977,7 @@
           <div class="card">
             <div class="card-head">
               <div class="dot" style="color:#4de8b0; background:#4de8b0"></div>
-              <span class="card-title" style="color:#4de8b0">${data.count} good first issues found</span>
+              <span class="card-title" style="color:#4de8b0">${escapeHtml(data.count)} good first issues found</span>
               <span class="card-tag">GitHub API</span>
             </div>
             <div class="card-body">
