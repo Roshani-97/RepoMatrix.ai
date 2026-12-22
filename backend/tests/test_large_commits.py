@@ -63,7 +63,7 @@ def test_one_long_line_does_not_hide_the_lines_after_it(commit, prompts):
 def test_gitlab_commits_are_limited_too(monkeypatch):
     response = MagicMock(status_code=200)
     diff = {"new_path": "a.py", "diff": "+" + "x" * 300_000}
-    response.json.side_effect = [{"message": "m"}, [dict(diff) for _ in range(100)]]
+    response.json.side_effect = [{"id": "abc1234", "project_id": 1, "message": "m"}, [dict(diff) for _ in range(100)]]
     monkeypatch.setattr(app_module.requests, "get", MagicMock(return_value=response))
     result = app_module.load_commit("https://gitlab.com/o/r/-/commit/abc1234")
     assert len(result["files_changed"]) == app_module.MAX_FILES

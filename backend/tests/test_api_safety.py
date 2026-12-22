@@ -141,7 +141,7 @@ def test_guide_refuses_private_repos(client, github):
 
 def test_gitlab_calls_have_timeouts_and_send_no_token(monkeypatch):
     response = MagicMock(status_code=200)
-    response.json.side_effect = [{"message": "m"}, []]
+    response.json.side_effect = [{"id": "abc1234", "project_id": 1, "message": "m"}, []]
     get = MagicMock(return_value=response)
     monkeypatch.setattr(app_module.requests, "get", get)
     app_module.parse_gitlab_commit(GITLAB_URL)

@@ -51,6 +51,8 @@ def commit(monkeypatch):
     """The commit GitHub returns. Tests change its files and message."""
     fake = MagicMock()
     fake.get_repo.return_value.private = False
+    fake.get_repo.return_value.id = 1
+    fake.get_repo.return_value.get_git_commit.side_effect = lambda sha: MagicMock(sha=sha)
     result = fake.get_repo.return_value.get_commit.return_value
     result.sha = "abc1234def"
     result.commit.message = "Fix it"

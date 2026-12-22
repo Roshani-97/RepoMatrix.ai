@@ -100,7 +100,8 @@ The defaults keep the app inside the free Groq and Tavily plans:
 - Each visitor: 5 requests a minute and 20 a day.
 - Everyone together, per day: 15 new analyses, 30 new guides and 15 code runs.
 - Results are remembered for 24 hours, so repeat requests are fast and use no AI or search quota.
-  The app first checks that the repository is still public, and shows nothing if it cannot check.
+  The app first checks that the exact commit is still public in the same repository, and shows
+  nothing if it cannot check.
 - Very large commits are shortened, and the page says so.
 
 The counts and remembered results are kept in memory. They are lost when the server restarts,

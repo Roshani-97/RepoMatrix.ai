@@ -82,9 +82,8 @@ def use_daily_allowance(kind):
 class RecentResults:
     """Remembers results so that repeat requests cost nothing.
 
-    A commit never changes, so its analysis can be reused, but its repository can be made
-    private or deleted. Always check that it is still public before returning a result.
-    This is lost when the server restarts.
+    A commit never changes, but it can stop being public. Before showing a saved result, check
+    that its commit can still be read (see is_still_public). Lost when the server restarts.
     """
 
     def __init__(self, size, seconds):
@@ -315,7 +314,8 @@ def parse_github_commit(url):
     sha = check_sha(parts[3])
 
     # Ask for one file more than we keep, which shows whether there were more.
-    commit = get_public_repo(owner, repo_name).get_commit(sha, commit_files_per_page=MAX_FILES + 1)
+    repo = get_public_repo(owner, repo_name)
+    commit = repo.get_commit(sha, commit_files_per_page=MAX_FILES + 1)
 
     files_changed = []
     for file in itertools.islice(commit.files, MAX_FILES + 1):
@@ -338,12 +338,13 @@ def parse_github_commit(url):
         "total_additions": commit.stats.additions,
         "total_deletions": commit.stats.deletions,
         "repo": f"{owner}/{repo_name}",
+        "repo_id": repo.id,
         "url": url
     }
 
 
 def locate_gitlab_commit(url):
-    """Return the project path, SHA and API address of a GitLab commit."""
+    """Return the project path and SHA in a GitLab commit URL."""
     _, parts = split_repo_url(url)
     if len(parts) < 4:
         raise UserError("That is not a commit URL. It should look like gitlab.com/owner/repo/-/commit/sha.")
@@ -359,8 +360,12 @@ def locate_gitlab_commit(url):
         raise UserError("Could not find a commit SHA in that GitLab URL.")
     check_sha(sha)
 
+    return project_path, sha
+
+
+def gitlab_commit_api(project_path, sha):
     encoded_path = project_path.replace("/", "%2F")
-    return project_path, sha, f"https://gitlab.com/api/v4/projects/{encoded_path}/repository/commits/{sha}"
+    return f"https://gitlab.com/api/v4/projects/{encoded_path}/repository/commits/{sha}"
 
 
 def fetch_public_gitlab_commit(commit_url):
@@ -372,18 +377,24 @@ def fetch_public_gitlab_commit(commit_url):
     return commit_resp.json()
 
 
-def check_still_public(url):
-    """Raise an error unless anyone can read this commit's repository right now."""
-    host, parts = split_repo_url(url)
-    if host == "github.com":
-        get_public_repo(parts[0], parts[1])
-    else:
-        # Ask for the commit, because a public GitLab project can still hide its code.
-        fetch_public_gitlab_commit(locate_gitlab_commit(url)[2])
+def is_still_public(commit):
+    """Check that a saved commit is still public, in the same repository.
+
+    Returns False if the name now belongs to another repository. Raises an error if the commit
+    cannot be read or the check cannot be completed, so nothing saved is shown.
+    """
+    if commit["source"] == "GitHub":
+        repo = get_public_repo(*commit["repo"].split("/"))
+        # The id is permanent, while a deleted repository's name can be used again.
+        return repo.id == commit["repo_id"] and repo.get_git_commit(commit["full_sha"]).sha == commit["full_sha"]
+
+    current = fetch_public_gitlab_commit(gitlab_commit_api(commit["repo"], commit["full_sha"]))
+    return (current["project_id"], current["id"]) == (commit["repo_id"], commit["full_sha"])
 
 
 def parse_gitlab_commit(url):
-    project_path, sha, commit_url = locate_gitlab_commit(url)
+    project_path, sha = locate_gitlab_commit(url)
+    commit_url = gitlab_commit_api(project_path, sha)
     commit_data = fetch_public_gitlab_commit(commit_url)
 
     diff_resp = requests.get(f"{commit_url}/diff", timeout=HTTP_TIMEOUT)
@@ -416,7 +427,7 @@ def parse_gitlab_commit(url):
     return {
         "source": "GitLab",
         "sha": sha[:10],
-        "full_sha": sha,
+        "full_sha": commit_data["id"],
         "message": commit_data.get("message", "No message"),
         "author": commit_data.get("author_name", "Unknown"),
         "date": commit_data.get("authored_date", "")[:10],
@@ -424,6 +435,7 @@ def parse_gitlab_commit(url):
         "total_additions": total_additions,
         "total_deletions": total_deletions,
         "repo": project_path,
+        "repo_id": commit_data["project_id"],
         "url": url
     }
 
@@ -758,16 +770,22 @@ def get_commit():
     response_data = {"success": True, **analyze_commit(url)}
 
     if data.get("include_execution") is True:
-        response_data["execution"] = run_commit_code(url, response_data["commit"])
+        response_data["execution"] = run_commit_code(response_data["commit"])
 
     return jsonify(response_data)
 
 
+def saved_analysis(url):
+    """Return the saved analysis of a commit, if there is one and its commit is still public."""
+    analysis = recent.get(result_key("analysis", url))
+    if analysis and is_still_public(analysis["commit"]):
+        return analysis
+    return None
+
+
 def analyze_commit(url):
-    key = result_key("analysis", url)
-    analysis = recent.get(key)
+    analysis = saved_analysis(url)
     if analysis:
-        check_still_public(url)
         return analysis
 
     commit = load_commit(url)
@@ -784,17 +802,17 @@ def analyze_commit(url):
     # If a search failed, let the next request try it again.
     searched = web_evidence is not None and analysis["similar_patterns"] is not None
     if searched or not tavily_client:
-        recent.put(key, analysis)
+        recent.put(result_key("analysis", url), analysis)
     return analysis
 
 
-def run_commit_code(url, commit):
+def run_commit_code(commit):
     """Run a commit's code, or return the saved result.
 
-    The caller must have loaded or checked the commit in this request, which proves that its
-    repository is public now.
+    The commit must have been loaded or checked during this request. The saved result belongs to
+    that exact commit and repository, so it needs no check of its own.
     """
-    key = result_key("run", url)
+    key = ("run", commit["source"], commit["repo_id"], commit["full_sha"])
     execution = recent.get(key)
     if not execution:
         execution = execute_code_proof(commit)
@@ -808,13 +826,9 @@ def run_commit_code(url, commit):
 @visitor_limit
 def execute_code():
     url = read_text(read_json(), "url", "a commit URL")
-    analysis = recent.get(result_key("analysis", url))
-    if analysis:
-        check_still_public(url)
-        commit = analysis["commit"]
-    else:
-        commit = load_commit(url)
-    return jsonify({"success": True, "execution": run_commit_code(url, commit)})
+    analysis = saved_analysis(url)
+    commit = analysis["commit"] if analysis else load_commit(url)
+    return jsonify({"success": True, "execution": run_commit_code(commit)})
 
 
 # Words that suggest a commit is a real example of each concept.
@@ -843,13 +857,7 @@ def git_guide():
     if concept not in CONCEPT_KEYWORDS:
         raise UserError("Please choose one of the listed concepts.")
 
-    # This comes before the saved result, so a guide stops once its repository is private.
     repo = get_public_repo(parts[0], parts[1])
-    key = ("guide", f"{parts[0]}/{parts[1]}".lower(), concept)
-    guide = recent.get(key)
-    if guide:
-        return jsonify(guide)
-
     search_terms = CONCEPT_KEYWORDS[concept]
     real_examples = []
     count = 0
@@ -867,19 +875,24 @@ def git_guide():
         count += 1
         if len(real_examples) >= 5: break
 
-    if not use_daily_allowance("guide"):
-        raise UserError(DAILY_LIMIT_MESSAGE, 429)
+    # The examples above were just read from GitHub. The AI text is only reused for exactly the
+    # same commits in the same repository, because it may mention them.
+    key = ("guide", repo.id, concept, *(example["sha"] for example in real_examples))
+    sections = recent.get(key)
+    if not sections:
+        if not use_daily_allowance("guide"):
+            raise UserError(DAILY_LIMIT_MESSAGE, 429)
+        sections = get_git_guide_explanation(f"{parts[0]}/{parts[1]}", concept, real_examples)
+        recent.put(key, sections)
 
-    guide = {
+    return jsonify({
         "success": True,
         "concept": concept,
         "repo": f"{parts[0]}/{parts[1]}",
-        "explanation_sections": get_git_guide_explanation(f"{parts[0]}/{parts[1]}", concept, real_examples),
+        "explanation_sections": sections,
         "real_examples": real_examples,
         "video": CONCEPT_VIDEOS.get(concept)
-    }
-    recent.put(key, guide)
-    return jsonify(guide)
+    })
 
 
 @app.route("/api/issues", methods=["GET"])

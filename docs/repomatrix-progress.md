@@ -46,7 +46,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
 | 16 | Flask-Limiter | NEEDS VERIFICATION | `app.py`, `Procfile`, `test_limits.py`, `test_quota.py` | Per visitor: 5 a minute, 20 a day. Together per day: 15 analyses, 30 guides, 15 code runs. After deployment, set and check `TRUSTED_PROXY_COUNT` |
-| 17 | Cache repeat commits | COMPLETED | `app.py`, `test_quota.py` | Last 50 results kept in memory for 24 hours. Every saved result needs a fresh check that the repository is still public (`test_cache_privacy.py`). Live: about 4.5s the first time, under 1s after that |
+| 17 | Cache repeat commits | COMPLETED | `app.py`, `test_quota.py` | Last 50 results kept in memory for 24 hours. A saved result is only shown after checking that the exact commit is still public in the same repository (`test_cache_privacy.py`). Live: about 4s the first time, about 1s after that |
 | 18 | Restrict CORS | NEEDS VERIFICATION | `app.py`, `test_limits.py` | No other site is allowed by default; `ALLOWED_ORIGINS` adds some. Check in production |
 | 19 | Scan repo and history for tokens | COMPLETED | | 2026-12-22: all blobs in history plus one unreferenced commit scanned; no real secrets found; `.env` never committed |
 
@@ -54,7 +54,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
-| 20 | pytest suite | IN PROGRESS | `backend/tests/`, `frontend/tests/` | 135 Python tests and 19 JavaScript tests. Still to do: PR and subgroup URLs (task 9), `TRUSTED_PROXY_COUNT` above 0 |
+| 20 | pytest suite | IN PROGRESS | `backend/tests/`, `frontend/tests/` | 188 Python tests and 19 JavaScript tests. Still to do: PR and subgroup URLs (task 9), `TRUSTED_PROXY_COUNT` above 0 |
 | 21 | GitHub Actions | NOT STARTED | | |
 | 22 | Small, clear commits and PRs | IN PROGRESS | | Ongoing practice |
 | 23 | Full README | NOT STARTED | | |
@@ -103,7 +103,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 | 5 | Medium | Addresses without `https://` failed | COMPLETED |
 | 6 | Medium | Sandbox results could be wrong or lost | COMPLETED |
 | 7 | Medium | Sandbox output was not limited | COMPLETED |
-| – | High | Saved results stayed visible after a repository became private (found before pushing the fixes) | COMPLETED |
+| – | High | Saved results stayed visible after a repository became private, was replaced under the same name, or lost the commit (found before pushing the fixes) | COMPLETED |
 | 8 | Medium | Issue finder is slow (task 11) and has no daily total | NOT STARTED |
 | 9 | Medium | GitLab: first 20 files only, subgroups, line counts (tasks 9, 10) | NOT STARTED |
 | 10 | Medium | A slow request can outlast Vercel's 120 seconds | NOT STARTED |
@@ -135,7 +135,8 @@ Not deployed.
 - **2026-12-23:** Daily allowances are counted just before paid work starts, so typos, missing commits and remembered results cost nothing. The defaults come from the free plans: Groq allows 100 requests a day and Tavily 1,000 credits a month.
 - **2026-12-23:** An analysis makes two web searches instead of four. On two sample commits the results were as many or more.
 - **2026-12-23:** Sandboxed files run with `python` instead of in a notebook session. This separates files, treats exit code 0 as success, and lets the output be cut before it leaves the sandbox.
-- **2026-12-23:** Saved results are only shown after checking that the repository is still public. If the check fails for any reason, nothing is shown. This costs one GitHub or GitLab request per repeat.
+- **2026-12-23:** Saved results are only shown after checking the permanent repository id and the full commit SHA. If the check fails or cannot be completed, nothing saved is shown. A repeat costs two GitHub requests or one GitLab request.
+- **2026-12-23:** Git guides read their example commits fresh each time. Only the AI text is reused, and only for the same commits in the same repository.
 
 ## Changelog
 
@@ -172,4 +173,4 @@ Fixes from the review of PR #2:
 - Added remembered results and daily allowances that fit the free plans.
 - Accepted addresses without `https://`.
 - Ran sandboxed files separately and limited their output.
-- Checked that a repository is still public before showing a saved result.
+- Checked that the exact commit is still public in the same repository before showing a saved result.
