@@ -11,9 +11,9 @@ deployment, because a public URL lets anyone spend the project's API quota.
 
 | Group | Contents | Status |
 |---|---|---|
-| 1. Works locally | Model replacement, tasks 1 and 2, pytest setup, remove invented stats | COMPLETED (not pushed) |
-| 2. Safe to expose | XSS, false execution success, tasks 8, 12, 13, 14, 16, 18 | COMPLETED locally (not pushed); tasks 16 and 18 need a production check |
-| 3. Deploy | Tasks 3, 4, 5, 6, 7 | IN PROGRESS: PR #2 is open. Its review fixes are done locally and wait for approval to push |
+| 1. Works locally | Model replacement, tasks 1 and 2, pytest setup, remove invented stats | COMPLETED (merged in PR #2) |
+| 2. Safe to expose | XSS, false execution success, tasks 8, 12, 13, 14, 16, 18 | COMPLETED (merged in PR #2); tasks 16 and 18 need a production check |
+| 3. Deploy | Tasks 3, 4, 5, 6, 7 | IN PROGRESS: shared secret and 8 threads done on `feature/origin-secret`, waiting for approval to push |
 | 4. Finish | Tasks 9, 10, 11, 15, 17, then phases 4 and 5 | NOT STARTED |
 
 ## Phase 1: Make it work and get it live
@@ -45,7 +45,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
-| 16 | Flask-Limiter | NEEDS VERIFICATION | `app.py`, `Procfile`, `test_limits.py`, `test_quota.py` | Per visitor: 5 a minute, 20 a day. Together per day: 15 analyses, 30 guides, 15 code runs. After deployment, set and check `TRUSTED_PROXY_COUNT` |
+| 16 | Flask-Limiter | NEEDS VERIFICATION | `app.py`, `test_limits.py`, `test_quota.py`, `test_origin_secret.py` | Per visitor: 5 a minute, 20 a day. Together per day: 15 analyses, 30 guides, 15 code runs. Visitors are identified by the address Vercel sends, once the shared secret is confirmed. Check on the live site |
 | 17 | Cache repeat commits | COMPLETED | `app.py`, `test_quota.py` | Last 50 results kept in memory for 24 hours. A saved result is only shown after checking that the exact commit is still public in the same repository (`test_cache_privacy.py`). Live: about 4s the first time, about 1s after that |
 | 18 | Restrict CORS | NEEDS VERIFICATION | `app.py`, `test_limits.py` | No other site is allowed by default; `ALLOWED_ORIGINS` adds some. Check in production |
 | 19 | Scan repo and history for tokens | COMPLETED | | 2026-12-22: all blobs in history plus one unreferenced commit scanned; no real secrets found; `.env` never committed |
@@ -54,7 +54,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
-| 20 | pytest suite | IN PROGRESS | `backend/tests/`, `frontend/tests/` | 188 Python tests and 19 JavaScript tests. Still to do: PR and subgroup URLs (task 9), `TRUSTED_PROXY_COUNT` above 0 |
+| 20 | pytest suite | IN PROGRESS | `backend/tests/`, `frontend/tests/` | 273 Python tests and 20 JavaScript tests. Still to do: PR and subgroup URLs (task 9) |
 | 21 | GitHub Actions | NOT STARTED | | |
 | 22 | Small, clear commits and PRs | IN PROGRESS | | Ongoing practice |
 | 23 | Full README | NOT STARTED | | |
@@ -89,7 +89,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 | XSS: unescaped AI text, errors, URLs; `escapeHtml` ignores quotes | 2 | COMPLETED |
 | Make sure visitors can only reach public repositories | 2 | COMPLETED: private GitHub repos are refused, and GitLab is called without a token |
 | Missing Tavily or Groq key stops the whole app from starting | 2 | COMPLETED |
-| gunicorn's 30s default timeout may kill slow requests | 3 | NEEDS VERIFICATION: `Procfile` now uses 120s, one process, four threads |
+| gunicorn's 30s default timeout may kill slow requests | 3 | NEEDS VERIFICATION: 120s, one process, eight threads (with four, slow requests could block Render's health check) |
 | "Try" links fill in a URL with no commit SHA | 4 | NOT STARTED |
 
 ## Review of PR #2 (2026-12-23)
@@ -98,7 +98,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 |---|---|---|---|
 | 1 | High | Large commits were not limited | COMPLETED |
 | 2 | High | The daily limit did not protect the quotas | COMPLETED within the limits of in-memory storage |
-| 3 | Medium | `TRUSTED_PROXY_COUNT` has no known value or test | NOT STARTED: settle during deployment |
+| 3 | Medium | `TRUSTED_PROXY_COUNT` has no known value or test | COMPLETED: removed. No value could both tell visitors apart and resist faked headers, so a shared secret replaces it |
 | 4 | Medium | Missing answers and failed searches shown as findings | COMPLETED |
 | 5 | Medium | Addresses without `https://` failed | COMPLETED |
 | 6 | Medium | Sandbox results could be wrong or lost | COMPLETED |
@@ -118,6 +118,7 @@ Not deployed.
 - [x] Review the API credentials
 - [x] Add `E2B_API_KEY` to `backend/.env`
 - [ ] Render and Vercel sign-in, and entering keys there
+- [ ] Generate `ORIGIN_SECRET` and save the same value on Render and Vercel (see the README)
 - [ ] Label the evaluation commits
 - [ ] Record the walkthrough video
 
@@ -137,6 +138,9 @@ Not deployed.
 - **2026-12-23:** Sandboxed files run with `python` instead of in a notebook session. This separates files, treats exit code 0 as success, and lets the output be cut before it leaves the sandbox.
 - **2026-12-23:** Saved results are only shown after checking the permanent repository id and the full commit SHA. If the check fails or cannot be completed, nothing saved is shown. A repeat costs two GitHub requests or one GitLab request.
 - **2026-12-23:** Git guides read their example commits fresh each time. Only the AI text is reused, and only for the same commits in the same repository.
+- **2026-12-23:** The backend only accepts API requests that carry a secret Vercel adds (`ORIGIN_SECRET`). On Render it refuses everything if the secret is missing, so a forgotten setting cannot leave it open. New routes are protected by default.
+- **2026-12-23:** The visitor is the first address in `X-Forwarded-For`, read only after the secret is confirmed. Vercel documents overwriting that header and sending it to external backends, and later proxies add to the end. It does not document sending `X-Vercel-Forwarded-For` there, and Cloudflare strips `X-Real-IP`.
+- **2026-12-23:** `vercel.json` uses `routes`, because that is where Vercel documents adding request headers.
 
 ## Changelog
 
@@ -174,3 +178,9 @@ Fixes from the review of PR #2:
 - Accepted addresses without `https://`.
 - Ran sandboxed files separately and limited their output.
 - Checked that the exact commit is still public in the same repository before showing a saved result.
+
+Before deployment:
+
+- Added a shared secret so that the Render address cannot be used directly, and removed `TRUSTED_PROXY_COUNT`.
+- Counted requests by the visitor address that Vercel sends.
+- Raised gunicorn to eight threads.

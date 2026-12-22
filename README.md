@@ -47,13 +47,14 @@ The tests use dummy keys and never call the real services, so they cost nothing 
 3. Set:
    - **Root Directory**: `backend`
    - **Build Command**: `pip install -r requirements.txt`
-   - **Start Command**: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120`
+   - **Start Command**: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 120`
 4. Add environment variables:
    - `GITHUB_TOKEN`
    - `GROQ_API_KEY`
    - `TAVILY_API_KEY`
    - `E2B_API_KEY` (optional, for code execution)
-   - `TRUSTED_PROXY_COUNT` (so rate limits see each visitor's address, not Vercel's)
+   - `ORIGIN_SECRET` (see [Shared secret](#shared-secret))
+5. Set the **Health Check Path** to `/api/health`
 
 Render reads the Python version from `.python-version`. The other optional settings are
 described in `backend/.env.example`.
@@ -67,8 +68,24 @@ described in `backend/.env.example`.
    - **Root Directory**: `frontend`
    - **Build Command**: (leave empty)
    - **Output Directory**: (leave empty)
-4. Check that `destination` in `frontend/vercel.json` is your own Render URL. Vercel uses it
+4. Check that `dest` in `frontend/vercel.json` is your own Render URL. Vercel uses it
    to forward `/api` requests to the backend.
+5. Add the environment variable `ORIGIN_SECRET`, with the same value as on Render
+
+### Shared secret
+
+The Render address is public, so the backend only accepts API requests that carry a secret
+header, `X-Origin-Secret`. Vercel adds it on its servers, so browsers never see it. Only
+`/api/health` works without it, for Render's health check.
+
+Generate a value and copy it to the clipboard without showing it (PowerShell):
+
+```powershell
+python -c "import secrets; print(secrets.token_hex(32))" | Set-Clipboard
+```
+
+Save it as `ORIGIN_SECRET` on Render and on Vercel, and nowhere else. On Render, the backend
+refuses all API requests until it is set. To change it, update both and redeploy both.
 
 ## API Endpoints
 
