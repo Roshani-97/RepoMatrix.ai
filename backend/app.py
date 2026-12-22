@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 from werkzeug.exceptions import HTTPException
 import os
 import re
+import textwrap
 import requests
 
 FRONTEND_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend")
@@ -372,71 +373,53 @@ def extract_repo_from_url(url):
     return "unknown"
 
 
-def extract_code_snippets(commit):
-    old_code = []
-    new_code = []
-    for f in commit["files_changed"][:2]:
-        patch = f.get("patch", "")
-        if not patch or patch == "Binary file or too large to display":
+def extract_added_python(commit):
+    """Return the lines a commit added to its first two Python files."""
+    snippets = []
+    for f in commit["files_changed"]:
+        if not f["filename"].lower().endswith(".py"):
             continue
-        lines = patch.split("\n")
-        old_block = []
-        new_block = []
-        for line in lines[:50]:
-            if line.startswith("-") and not line.startswith("---"):
-                old_block.append(line)
-            elif line.startswith("+") and not line.startswith("+++"):
-                new_block.append(line)
-        if old_block or new_block:
-            old_code.append({"file": f["filename"], "lines": old_block[-10:]})
-            new_code.append({"file": f["filename"], "lines": new_block[-10:]})
-    return old_code, new_code
+        added = [line[1:] for line in (f.get("patch") or "").split("\n") if line.startswith("+")]
+        code = textwrap.dedent("\n".join(added))
+        if code.strip():
+            snippets.append({"file": f["filename"], "code": code})
+    return snippets[:2]
+
+
+def run_snippet(sandbox, snippet):
+    code = snippet["code"]
+    result = {"file": snippet["file"], "code": code[:200]}
+
+    image_patterns = ["matplotlib", "plt.", "plot(", "sns.", " PIL ", "Image.open", "cv2."]
+    if any(pattern in code for pattern in image_patterns):
+        return {**result, "success": None, "skipped": True,
+                "output": "Skipped: This code generates visual output which cannot be displayed as text."}
+
+    execution = sandbox.run_code(code, timeout=10)
+    # E2B does not raise when the code crashes. It returns the crash in execution.error.
+    if execution.error:
+        return {**result, "success": False,
+                "output": f"{execution.error.name}: {execution.error.value}"[:500]}
+
+    output = "".join(execution.logs.stdout) + (execution.text or "")
+    return {**result, "success": True,
+            "output": output.strip()[:500] or "Ran without errors (no output)"}
 
 
 def execute_code_proof(commit):
     if not e2b_key:
-        return {"error": "E2B_API_KEY not configured", "available": False}
+        return {"error": "Running code is not set up on this server.", "available": False}
+    snippets = extract_added_python(commit)
+    if not snippets:
+        return {"error": "This commit adds no Python code to run.", "available": False}
     try:
         from e2b_code_interpreter import Sandbox
-        old_code, new_code = extract_code_snippets(commit)
-        if not new_code:
-            return {"error": "No executable code found in commit", "available": False}
-        results = []
-        image_patterns = ["matplotlib", "plt.", "plot(", "sns.", " PIL ", "Image.open", "cv2."]
-        with Sandbox.create() as sandbox:
-            for code_block in new_code:
-                if code_block["lines"]:
-                    code = "\n".join(code_block["lines"]).lstrip("+")
-                    if any(pattern in code for pattern in image_patterns):
-                        results.append({
-                            "file": code_block["file"],
-                            "code": code[:200],
-                            "output": "Skipped: This code generates visual output which cannot be displayed as text.",
-                            "success": None,
-                            "skipped": True
-                        })
-                        continue
-                    try:
-                        execution = sandbox.run_code(code, timeout=10)
-                        output = str(execution.text)[:500] if execution.text else "Executed successfully (no output)"
-                        results.append({
-                            "file": code_block["file"],
-                            "code": code[:200],
-                            "output": output,
-                            "success": True
-                        })
-                    except Exception as e:
-                        results.append({
-                            "file": code_block["file"],
-                            "code": code[:200],
-                            "output": f"Execution error: {str(e)[:100]}",
-                            "success": False
-                        })
-        return {"available": True, "results": results}
-    except ImportError:
-        return {"error": "E2B SDK not installed. Run: pip install e2b-code-interpreter", "available": False}
-    except Exception as e:
-        return {"error": str(e), "available": False}
+        # This is untrusted code, so it gets no internet access and a short lifetime.
+        with Sandbox.create(api_key=e2b_key, timeout=45, allow_internet_access=False) as sandbox:
+            return {"available": True, "results": [run_snippet(sandbox, s) for s in snippets]}
+    except Exception:
+        app.logger.error("Sandbox run failed", exc_info=True)
+        return {"error": "The sandbox could not finish running this code.", "available": False}
 
 
 def ask_groq(prompt, temperature):
