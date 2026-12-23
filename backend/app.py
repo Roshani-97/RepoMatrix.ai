@@ -120,18 +120,31 @@ def visitor_address():
 
 # Vercel can run several copies of this server, so they count together in Redis. Counting in
 # memory would give every copy its own limits.
-def choose_limit_storage(url, local):
-    """Return where to count, and whether that is good enough to allow any work."""
-    parsed = urlparse(url or "")
-    encrypted = parsed.scheme == "rediss"
-    if encrypted or (parsed.scheme == "redis" and parsed.hostname in ("localhost", "127.0.0.1")):
-        return url, True
-    return "memory://", local and not url
+def choose_limit_storage(urls, local):
+    """Return where to count, and whether that is good enough to allow any work.
+
+    Uses the first address that is encrypted. An unencrypted one would send the password in
+    readable form, so it is only accepted for a Redis on this computer.
+    """
+    given = [url.strip() for url in urls if url and url.strip()]
+    for url in given:
+        try:
+            parsed = urlparse(url)
+            host, _ = parsed.hostname or "", parsed.port  # reading the port checks it
+        except ValueError:
+            continue  # do not log the error: it can quote part of the password
+        if parsed.scheme == "redis" and host.endswith(".upstash.io"):
+            # Upstash accepts only encrypted connections, so ask for one.
+            return "rediss" + url[len("redis"):], True
+        if (parsed.scheme == "rediss" and host) or (parsed.scheme == "redis" and host in ("localhost", "127.0.0.1")):
+            return url, True
+    return "memory://", local and not given
 
 
-limit_storage, limits_ready = choose_limit_storage(secret("REDIS_URL") or secret("KV_URL"), running_locally)
+# Vercel's Upstash integration adds both names.
+limit_storage, limits_ready = choose_limit_storage([secret("REDIS_URL"), secret("KV_URL")], running_locally)
 if not limits_ready:
-    app.logger.error("REDIS_URL is missing or not a rediss:// address here, so the API is switched off")
+    app.logger.error("No usable Redis address in REDIS_URL or KV_URL, so the API is switched off")
 
 # If Redis fails, requests must fail too. Falling back to memory or ignoring the error would
 # quietly remove the limits, so both are switched off explicitly.

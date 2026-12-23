@@ -93,7 +93,9 @@ def test_a_real_start_in_production_and_in_a_preview():
     with ThreadPoolExecutor() as pool:
         production = pool.submit(start, VERCEL_ENV="production")
         renamed = pool.submit(start, VERCEL_ENV="production", REDIS_URL="", KV_URL=REDIS)
+        broken = pool.submit(start, VERCEL_ENV="production", REDIS_URL="rediss://default:test-password/x@example.invalid:6379")
         preview = pool.submit(start, VERCEL_ENV="preview")
     assert production.result() == {"keys": [True] * 4, "ready": True, "vercel": True}
+    assert broken.result()["ready"] is False, "a bad address switches the API off without showing the password"
     assert renamed.result()["ready"] is True, "the Marketplace may call it KV_URL"
     assert preview.result() == {"keys": [False] * 4, "ready": False, "vercel": True}

@@ -54,7 +54,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
-| 20 | pytest suite | IN PROGRESS | `backend/tests/` | 325 Python tests and 20 JavaScript tests. Still to do: PR and subgroup URLs (task 9) |
+| 20 | pytest suite | IN PROGRESS | `backend/tests/` | 340 Python tests and 20 JavaScript tests. Still to do: PR and subgroup URLs (task 9) |
 | 21 | GitHub Actions | NOT STARTED | | |
 | 22 | Small, clear commits and PRs | IN PROGRESS | | Ongoing practice |
 | 23 | Full README | NOT STARTED | | |
@@ -143,6 +143,7 @@ Not deployed.
 - **2026-12-23:** (Replaced by the standard Flask setup.) `vercel.json` uses `routes`, because that is where Vercel documents adding request headers.
 - **2026-12-23:** Hosting moves from Render plus Vercel to Vercel alone, with the standard Flask setup. Vercel Services would have kept the folders unchanged, but it is in Beta, and one page does not need separate builds. This replaces the `routes` decision above.
 - **2026-12-23:** Usage is counted in Redis, because Vercel can run several servers. Redis adds and checks in one step. If it is missing or fails, the API is off; it never falls back to memory. This replaces the in-memory decision above. Remembered results stay in memory.
+- **2026-12-23:** Redis connections are always encrypted, and the server's certificate is checked. Upstash requires this. An Upstash address given as `redis://` is upgraded to `rediss://`; other unencrypted addresses are refused.
 - **2026-12-23:** Secrets, including the Redis address, are only read in production or when started locally with `python app.py`. Preview deployments therefore cannot spend the quotas.
 - **2026-12-23:** On Vercel the visitor is `REMOTE_ADDR`. Vercel's Python runtime lets a header named `X_Forwarded_For` overwrite `X-Forwarded-For`, but not `REMOTE_ADDR`.
 - **2026-12-23:** The `ORIGIN_SECRET` check stays in the code but is not used on Vercel, where the backend has no second public address.
@@ -197,3 +198,4 @@ Moving to Vercel:
 - Kept all secrets out of preview deployments.
 - Removed gunicorn, the `Procfile` and the forwarding to Render.
 - Explained in the README what the backend needs outside Vercel, and removed outdated Render notes from this tracker.
+- Accepted both ways Upstash addresses can be written, always encrypted, and kept malformed addresses out of the logs.

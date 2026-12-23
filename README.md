@@ -52,7 +52,12 @@ The page and the Flask backend are one Vercel project, using Vercel's standard F
    - `TAVILY_API_KEY`
    - `E2B_API_KEY` (optional, for running code)
 3. Add **Upstash Redis** (free plan) from Vercel's Marketplace, also for Production only and in the
-   same region as the functions. It adds `REDIS_URL` or `KV_URL`, which must start with `rediss://`.
+   same region as the functions. Choose Upstash, not the separate product called "Redis", and keep
+   the suggested variable names.
+   - It adds `KV_URL` and `REDIS_URL`; the app uses the first usable one. It also adds
+     `KV_REST_API_...` variables, which the app does not need.
+   - Upstash always encrypts, which `rediss://` (with two s's) stands for. If the address starts with
+     `redis://`, the app switches it to the encrypted form. You do not have to edit it.
 4. Redeploy, because changes to variables only apply to new deployments.
 
 The API stays switched off until Redis is connected. Preview deployments show the page, but their
@@ -68,7 +73,7 @@ Render can run the backend while Vercel serves the page and forwards `/api` to i
 
 | Variable | Needed | Why |
 |---|---|---|
-| `REDIS_URL` | Yes | Usage is counted there. It must start with `rediss://`, or the API stays off |
+| `REDIS_URL` | Yes | Usage is counted there. Use an encrypted `rediss://` address. Unencrypted `redis://` addresses are refused, except Upstash ones, which are upgraded |
 | `ORIGIN_SECRET` | Yes | Render has its own public address, so Vercel must prove that a request came through it. Without it, every API request is refused |
 | `GROQ_API_KEY` | Yes | Analyses and guides |
 | `GITHUB_TOKEN` | Recommended | Without it, GitHub allows only 60 requests an hour |

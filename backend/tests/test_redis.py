@@ -1,6 +1,8 @@
 """Limits are counted in Redis, so that every server shares them and nothing works without it."""
 import json
 import os
+import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -9,6 +11,8 @@ from unittest.mock import MagicMock
 
 import fakeredis
 import pytest
+from limits.storage import storage_from_string
+from redis.connection import SSLConnection
 from redis.exceptions import AuthenticationError, ConnectionError, ResponseError, TimeoutError
 
 import app as app_module
@@ -111,15 +115,69 @@ def test_the_api_is_off_if_limits_are_not_set_up(client, monkeypatch, method, pa
     assert client.get("/api/health").status_code == 200
 
 
-@pytest.mark.parametrize("url, local, expected", [
-    ("rediss://default:pw@x.upstash.io:6379", False, ("rediss://default:pw@x.upstash.io:6379", True)),
-    ("redis://127.0.0.1:6379", False, ("redis://127.0.0.1:6379", True)),
-    ("redis://default:pw@x.upstash.io:6379", False, ("memory://", False)),  # would send the password unencrypted
-    ("https://x.upstash.io", False, ("memory://", False)),
-    ("memory://", False, ("memory://", False)),
-    ("", False, ("memory://", False)),
-    (None, False, ("memory://", False)),
-    ("", True, ("memory://", True)),
+UPSTASH = "rediss://default:pw@x.upstash.io:6379"
+OFF = ("memory://", False)
+
+
+@pytest.mark.parametrize("urls, local, expected", [
+    ([UPSTASH, None], False, (UPSTASH, True)),
+    ([None, UPSTASH], False, (UPSTASH, True)),
+    ([f" {UPSTASH}\n", None], False, (UPSTASH, True)),
+    # Upstash always encrypts, so its address is upgraded if it is given without encryption.
+    (["redis://default:pw@x.upstash.io:6379", None], False, (UPSTASH, True)),
+    (["redis://default:pw@x.upstash.io:6379", None], True, (UPSTASH, True)),
+    # An unusable first address does not hide a good second one.
+    (["redis://default:pw@other.example:6379", UPSTASH], False, (UPSTASH, True)),
+    (["redis://127.0.0.1:6379", None], False, ("redis://127.0.0.1:6379", True)),
+    # Anything else would send the password unencrypted, or is not a Redis address.
+    (["redis://default:pw@other.example:6379", None], False, OFF),
+    (["redis://default:pw@x.upstash.io.evil.example:6379", None], False, OFF),
+    (["redis://default:pw@evilupstash.io:6379", None], False, OFF),
+    (["redis://x.upstash.io:pw@other.example:6379", None], False, OFF),
+    (["https://x.upstash.io", None], False, OFF),
+    (["memory://", None], False, OFF),
+    (["rediss://default:p/w@x.upstash.io:6379", None], False, OFF),
+    (["rediss://[broken", None], False, OFF),
+    (["rediss://", None], False, OFF),
+    (["", " "], False, OFF),
+    ([None, None], False, OFF),
+    # Only local development may count in memory, and only if no address was given.
+    ([None, None], True, ("memory://", True)),
+    (["redis://default:pw@other.example:6379", None], True, OFF),
 ])
-def test_where_limits_are_counted(url, local, expected):
-    assert app_module.choose_limit_storage(url, local) == expected
+def test_where_limits_are_counted(urls, local, expected):
+    assert app_module.choose_limit_storage(urls, local) == expected
+
+
+@pytest.mark.parametrize("given", [UPSTASH, "redis://default:pw@x.upstash.io:6379"])
+def test_the_connection_is_encrypted_and_the_server_is_verified(given):
+    url, ready = app_module.choose_limit_storage([given], False)
+    connection = storage_from_string(url).storage.connection_pool.make_connection()
+    assert ready and isinstance(connection, SSLConnection)
+    assert connection.cert_reqs == ssl.CERT_REQUIRED
+    assert connection.check_hostname is True
+    assert (connection.host, connection.port, connection.username) == ("x.upstash.io", 6379, "default")
+
+
+def test_a_server_with_an_untrusted_certificate_never_gets_the_password():
+    """An imposter that does not finish the encrypted handshake must not receive anything readable."""
+    received = []
+    imposter = socket.create_server(("127.0.0.1", 0))
+
+    def listen():
+        connection, _ = imposter.accept()
+        received.append(connection.recv(4096))
+        connection.close()
+
+    listener = threading.Thread(target=listen)
+    listener.start()
+    code = ("import sys; from limits.storage import storage_from_string as s\n"
+            "try: s(sys.argv[1], socket_timeout=3).incr('k', 60)\nexcept Exception as e: print(type(e).__name__)")
+    port = imposter.getsockname()[1]
+    done = subprocess.run([sys.executable, "-c", code, f"rediss://default:secret-password@127.0.0.1:{port}"],
+                          capture_output=True, text=True, timeout=30)
+    listener.join(5)
+    imposter.close()
+    assert "ConnectionError" in done.stdout
+    assert received[0][:1] == b"\x16", "the first bytes start an encrypted handshake"
+    assert b"secret-password" not in received[0]
