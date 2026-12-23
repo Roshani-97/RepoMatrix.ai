@@ -1544,11 +1544,11 @@
     ];
 
     const CONNECTION_ERROR = `<div class="error-box">
-      Could not reach the server. It may still be starting up, so please wait a minute and try again.
+      Could not reach the server. It may still be starting up, so please wait a moment and try again.
     </div>`;
 
-    // Render's free plan puts the server to sleep after 15 idle minutes, and waking it
-    // takes about a minute. The health check answers instantly when the server is awake.
+    // The server stops when nobody uses it, and starting it again takes a few seconds. The
+    // health check answers quickly once it is running.
     let serverAwake = false;
 
     async function checkServer() {
@@ -1565,7 +1565,7 @@
       if (el) el.textContent = text;
     }
 
-    checkServer(); // Start waking the server while the visitor is still typing.
+    checkServer(); // Start the server while the visitor is still typing.
 
     function showLoading(msg) {
       document.getElementById('results').innerHTML = `
@@ -1579,7 +1579,7 @@
       checkServer();
       setTimeout(() => {
         if (!serverAwake) {
-          setWakeNotice('The server is waking up after a quiet period. This can take about a minute, and your request will continue on its own.');
+          setWakeNotice('The server is starting up. This usually takes a few seconds, and your request will continue on its own.');
         }
       }, 4000);
     }

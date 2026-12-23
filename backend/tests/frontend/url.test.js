@@ -1,5 +1,5 @@
 // Checks which address is sent for the different ways people write a commit URL.
-// Run with: node --test frontend/tests/url.test.js
+// Run with: node --test backend/tests/frontend/url.test.js
 const test = require('node:test');
 const assert = require('node:assert');
 const { loadPage } = require('./page');

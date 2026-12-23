@@ -19,6 +19,7 @@ API = [
 
 @pytest.fixture(autouse=True)
 def deployed(monkeypatch):
+    monkeypatch.setattr(app_module, "on_vercel", False)
     monkeypatch.setattr(app_module, "on_render", True)
     monkeypatch.setattr(app_module, "origin_secret", SECRET)
 

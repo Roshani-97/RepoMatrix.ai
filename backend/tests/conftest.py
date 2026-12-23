@@ -13,12 +13,18 @@ for name in ("GITHUB_TOKEN", "GROQ_API_KEY", "TAVILY_API_KEY", "E2B_API_KEY"):
     os.environ[name] = "test-key"
 os.environ["GROQ_MODEL"] = "test-model"
 os.environ["GROQ_REASONING_EFFORT"] = "low"
-for name in ("ALLOWED_ORIGINS", "ORIGIN_SECRET", "RENDER", "DAILY_ANALYSIS_LIMIT", "DAILY_GUIDE_LIMIT", "DAILY_RUN_LIMIT"):
+for name in ("ALLOWED_ORIGINS", "ORIGIN_SECRET", "RENDER", "DAILY_ANALYSIS_LIMIT", "DAILY_GUIDE_LIMIT", "DAILY_RUN_LIMIT",
+             "REDIS_URL", "KV_URL"):
     os.environ[name] = ""
+os.environ["VERCEL_ENV"] = "production"
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import app as app_module  # noqa: E402
+
+# Without Redis the app refuses to work outside development. These tests count in memory;
+# test_redis.py tests the real counting.
+app_module.limits_ready = True
 
 
 @pytest.fixture(autouse=True)
