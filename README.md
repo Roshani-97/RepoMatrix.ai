@@ -60,9 +60,26 @@ API is always off, so they cannot use the production quotas.
 
 ### Running the backend somewhere else
 
-If Flask runs on another host and Vercel forwards requests to it, that host has its own public
-address. Set the same `ORIGIN_SECRET` on both, and let Vercel add it as the `X-Origin-Secret`
-header. On Render the backend refuses API requests without it. Leave it unset for the setup above.
+Vercel is the supported setup. The app reads its keys and the Redis address in only three places:
+on Vercel in production, on Render, and on your own computer with `python app.py`. On any other
+host it ignores them and the API stays off, until `secret()` in `backend/app.py` is extended.
+
+Render can run the backend while Vercel serves the page and forwards `/api` to it. It then needs:
+
+| Variable | Needed | Why |
+|---|---|---|
+| `REDIS_URL` | Yes | Usage is counted there. It must start with `rediss://`, or the API stays off |
+| `ORIGIN_SECRET` | Yes | Render has its own public address, so Vercel must prove that a request came through it. Without it, every API request is refused |
+| `GROQ_API_KEY` | Yes | Analyses and guides |
+| `GITHUB_TOKEN` | Recommended | Without it, GitHub allows only 60 requests an hour |
+| `TAVILY_API_KEY`, `E2B_API_KEY` | Optional | Web evidence, and running code |
+
+- Save the same `ORIGIN_SECRET` on Vercel, and configure Vercel to forward `/api` and add the value
+  as the `X-Origin-Secret` header. The current `backend/vercel.json` does not do this.
+- Install a production server such as gunicorn, because Vercel does not need one and it is not in
+  `requirements.txt`.
+- Do not set `VERCEL_ENV` yourself. It makes the app trust the connection's address as the
+  visitor's, which is only correct on Vercel.
 
 ## API Endpoints
 
