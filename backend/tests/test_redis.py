@@ -6,6 +6,8 @@ import ssl
 import subprocess
 import sys
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -20,13 +22,14 @@ import app as app_module
 BACKEND = Path(__file__).resolve().parents[1]
 LIMITED = [("POST", "/api/commit"), ("POST", "/api/execute"), ("POST", "/api/git-guide"), ("GET", "/api/issues?q=x")]
 NOT_A_COMMIT = {"url": "https://github.com/o/r"}
+REAL_CONNECT, REAL_GETADDRINFO = socket.socket.connect, socket.getaddrinfo
 
 
 @pytest.fixture(scope="module")
 def redis_url():
     server = fakeredis.TcpFakeServer(("127.0.0.1", 0), server_type="redis")
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"redis://127.0.0.1:{server.server_address[1]}/0"
+    yield f"redis://127.0.0.1:{server.server_address[1]}"
     server.shutdown()
 
 
@@ -59,6 +62,133 @@ def test_the_daily_total_is_exact_when_servers_compete(redis_url):
     assert results.count(True) == app_module.DAILY_LIMITS["analysis"] == 15
     # A server that starts later, for example after a deployment, sees the same total.
     assert not any(run_instances(redis_url, "allowance", instances=1, count=3))
+
+
+def test_one_visitor_gets_exactly_five_analyses_across_servers(redis_url):
+    results = run_instances(redis_url + "/1", "one_visitor", instances=3, count=10)
+    assert results.count(True) == app_module.ANALYSES_PER_VISITOR == 5
+
+
+def test_many_visitors_still_share_exactly_fifteen_analyses(redis_url):
+    results = run_instances(redis_url + "/2", "many_visitors", instances=3, count=10)
+    assert results.count(True) == app_module.DAILY_LIMITS["analysis"] == 15
+
+
+# ── Connections that die while nobody uses them ──
+
+class Wire:
+    """Sits between the app and Redis, so that a test can break the connection in different ways."""
+
+    def __init__(self, port):
+        self.port = port
+        self.clients = []
+        self.dead = set()  # connections that silently swallow everything
+        self.lose_replies = False
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            redis = socket.socket()
+            REAL_CONNECT(redis, ("127.0.0.1", self.port))
+            number = len(self.clients)
+            self.clients.append(client)
+            for source, target, is_reply in ((client, redis, False), (redis, client, True)):
+                threading.Thread(target=self.pump, args=(number, source, target, is_reply), daemon=True).start()
+
+    def pump(self, number, source, target, is_reply):
+        try:
+            while data := source.recv(65536):
+                if number not in self.dead and not (is_reply and self.lose_replies):
+                    target.sendall(data)
+        except OSError:
+            pass
+
+
+@pytest.fixture
+def wire(redis_url, monkeypatch):
+    def only_this_computer(sock, address):
+        assert address[0] == "127.0.0.1"
+        return REAL_CONNECT(sock, address)
+
+    monkeypatch.setattr(socket.socket, "connect", only_this_computer)
+    monkeypatch.setattr(socket, "getaddrinfo", REAL_GETADDRINFO)
+    monkeypatch.setattr(app_module, "REDIS_IDLE_SECONDS", 0.2)
+    wire = Wire(int(redis_url.rsplit(":", 1)[1]))
+    url = f"redis://127.0.0.1:{wire.listener.getsockname()[1]}/3"
+    wire.storage = storage_from_string(url, **{**app_module.redis_options(url), "socket_timeout": 0.5})
+    wire.storage.storage.flushdb()
+    yield wire
+    wire.listener.close()
+
+
+def test_a_connection_that_died_while_idle_is_replaced_before_it_is_used(wire):
+    assert wire.storage.incr("k", 60) == 1
+    wire.dead.update(range(len(wire.clients)))
+    time.sleep(0.3)
+    started = time.time()
+    assert wire.storage.incr("k", 60) == 2, "counted once, without an error"
+    assert time.time() - started < 0.4, "without waiting for the dead connection"
+
+
+def test_a_connection_that_redis_closed_is_replaced(wire):
+    assert wire.storage.incr("k", 60) == 1
+    for client in wire.clients:
+        client.shutdown(socket.SHUT_RDWR)
+    time.sleep(0.05)  # not idle for long
+    assert wire.storage.incr("k", 60) == 2
+
+
+def test_a_busy_connection_is_reused(wire):
+    for expected in range(1, 6):
+        assert wire.storage.incr("k", 60) == expected
+    assert len(wire.clients) == 1
+
+
+def test_a_count_with_a_lost_reply_is_never_sent_again(wire):
+    """Redis may have counted already, so repeating the command could count twice."""
+    assert wire.storage.incr("k", 60) == 1
+    wire.lose_replies = True
+    with pytest.raises((TimeoutError, ConnectionError)):
+        wire.storage.incr("k", 60)
+    wire.lose_replies = False
+    assert wire.storage.incr("k", 60) == 3, "1, then 2 whose reply was lost, then 3"
+
+
+def test_many_requests_after_a_quiet_period_are_all_counted_once(wire):
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda _: wire.storage.incr("k", 60), range(16)))
+        wire.dead.update(range(len(wire.clients)))
+        time.sleep(0.3)
+        counts = list(pool.map(lambda _: wire.storage.incr("k", 60), range(16)))
+    assert sorted(counts) == list(range(17, 33))
+
+
+def test_failing_to_reconnect_is_an_error_and_recovers_later(wire):
+    assert wire.storage.incr("k", 60) == 1
+    port = wire.listener.getsockname()[1]
+    wire.listener.close()
+    wire.dead.update(range(len(wire.clients)))
+    time.sleep(0.3)
+    with pytest.raises((TimeoutError, ConnectionError)):
+        wire.storage.incr("k", 60)
+    wire.listener = socket.create_server(("127.0.0.1", port))
+    threading.Thread(target=wire.accept, daemon=True).start()
+    assert wire.storage.incr("k", 60) == 2
+
+
+def test_the_app_uses_these_connections():
+    options = app_module.redis_options("rediss://default:pw@x.upstash.io:6379")
+    pool = storage_from_string("rediss://default:pw@x.upstash.io:6379", **options).storage.connection_pool
+    connection = pool.make_connection()
+    assert isinstance(pool, app_module.FreshConnectionPool)
+    assert isinstance(connection, SSLConnection) and connection.cert_reqs == ssl.CERT_REQUIRED
+    assert connection.retry.get_retries() == 0
+    assert (connection.socket_timeout, connection.socket_connect_timeout) == (3, 3)
 
 
 # ── Redis is unavailable ──
@@ -152,7 +282,7 @@ def test_where_limits_are_counted(urls, local, expected):
 @pytest.mark.parametrize("given", [UPSTASH, "redis://default:pw@x.upstash.io:6379"])
 def test_the_connection_is_encrypted_and_the_server_is_verified(given):
     url, ready = app_module.choose_limit_storage([given], False)
-    connection = storage_from_string(url).storage.connection_pool.make_connection()
+    connection = storage_from_string(url, **app_module.redis_options(url)).storage.connection_pool.make_connection()
     assert ready and isinstance(connection, SSLConnection)
     assert connection.cert_reqs == ssl.CERT_REQUIRED
     assert connection.check_hostname is True

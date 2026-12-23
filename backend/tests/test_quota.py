@@ -155,6 +155,59 @@ def test_the_daily_allowance_is_shared_but_recent_commits_still_work(analyze, pr
     assert analyze(commit_url(0)).status_code == 200
 
 
+def new_analysis(client, n, address, **extra):
+    return client.post("/api/commit", json={"url": commit_url(n), **extra}, environ_base={"REMOTE_ADDR": address})
+
+
+@pytest.fixture
+def no_minute_limit(monkeypatch):
+    """Forget the visitor's limit per minute before each request, as if they had waited."""
+    storage = app_module.limiter.storage
+    count = storage.incr
+    monkeypatch.setattr(storage, "incr", lambda key, *args, **kwargs:
+                        1 if key.endswith("minute") else count(key, *args, **kwargs))
+
+
+def test_a_visitor_gets_five_new_analyses_a_day(client, commit, prompts, tavily, no_minute_limit):
+    assert [new_analysis(client, n, "1.1.1.1").status_code for n in range(7)] == [200] * 5 + [429] * 2
+    assert len(prompts) == 5
+    assert "5 new analyses" in new_analysis(client, 8, "1.1.1.1").get_json()["error"]
+    assert new_analysis(client, 9, "2.2.2.2").status_code == 200, "other visitors are not affected"
+
+
+def test_one_visitor_cannot_use_up_the_daily_total(client, commit, prompts, tavily, no_minute_limit):
+    for n in range(15):
+        new_analysis(client, n, "1.1.1.1")
+    others = [new_analysis(client, 100 + n, f"2.2.2.{n}").status_code for n in range(12)]
+    assert others == [200] * 10 + [429] * 2, "5 for the first visitor and 10 for the others make 15"
+
+
+def test_repeats_and_other_features_do_not_use_a_visitors_analyses(client, commit, prompts, tavily, ran, no_minute_limit):
+    app_module.g.get_repo.return_value.get_commits.return_value = []
+    assert new_analysis(client, 1, "1.1.1.1").status_code == 200
+    for _ in range(4):
+        assert new_analysis(client, 1, "1.1.1.1", include_execution=True).status_code == 200
+    for path, body in (("/api/git-guide", GUIDE), ("/api/execute", {"url": commit_url(50)}), ("/api/commit", {})):
+        client.post(path, json=body, environ_base={"REMOTE_ADDR": "1.1.1.1"})
+    assert [new_analysis(client, n, "1.1.1.1").status_code for n in range(2, 7)] == [200] * 4 + [429]
+    # Guides still work after the analyses are used up.
+    other_guide = {**GUIDE, "concept": "merging"}
+    assert client.post("/api/git-guide", json=other_guide, environ_base={"REMOTE_ADDR": "1.1.1.1"}).status_code == 200
+
+
+def test_a_visitor_is_not_charged_when_the_daily_total_is_used_up(client, commit, prompts, tavily, monkeypatch, no_minute_limit):
+    monkeypatch.setitem(app_module.DAILY_LIMITS, "analysis", 1)
+    assert new_analysis(client, 1, "2.2.2.2").status_code == 200
+    for n in range(2, 8):
+        assert "daily limit" in new_analysis(client, n, "1.1.1.1").get_json()["error"]
+    monkeypatch.setitem(app_module.DAILY_LIMITS, "analysis", 100)  # as if the next day had started
+    assert [new_analysis(client, n, "1.1.1.1").status_code for n in range(20, 26)] == [200] * 5 + [429]
+
+
+def test_the_other_limits_are_unchanged():
+    assert app_module.DAILY_LIMITS == {"analysis": 15, "guide": 30, "run": 15}
+
+
 def test_requests_that_cost_nothing_do_not_use_the_allowance(analyze, commit, monkeypatch):
     monkeypatch.setitem(app_module.DAILY_LIMITS, "analysis", 1)
     for _ in range(5):

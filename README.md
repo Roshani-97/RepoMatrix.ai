@@ -113,7 +113,7 @@ GROQ_REASONING_EFFORT=low
 
 The defaults keep the app inside the free Groq and Tavily plans:
 
-- Each visitor: 5 requests a minute and 20 a day.
+- Each visitor: 5 requests a minute and 20 a day, of which 5 can be new analyses.
 - Everyone together, per day: 15 new analyses, 30 new guides and 15 code runs.
 - Results are remembered for 24 hours, so repeat requests are fast and use no AI or search quota.
   The app first checks that the exact commit is still public in the same repository, and shows
@@ -128,8 +128,8 @@ without Redis, counts are kept in memory.
 Remembered results stay in each server's memory. A server that has not seen a commit analyzes it
 again, which counts towards the daily total.
 
-Upstash's free plan allows 500,000 commands a month. An analysis uses 3, a repeat 2 and a blocked
-request 1. If that ever runs out, the API is refused until the next month.
+Upstash's free plan allows 500,000 commands a month. A new analysis uses 5, a repeat 2 and a
+blocked request 1. Opening a new connection after a quiet period adds a few. If that ever runs out, the API is refused until the next month.
 
 ## Tech Stack
 

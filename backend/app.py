@@ -7,7 +7,10 @@ from collections import OrderedDict
 from dotenv import load_dotenv
 from groq import Groq, GroqError, RateLimitError
 from limits import RateLimitItemPerDay
+from redis import ConnectionPool
+from redis.backoff import NoBackoff
 from redis.exceptions import RedisError
+from redis.retry import Retry
 from tavily import TavilyClient
 from urllib.parse import urlparse
 from werkzeug.exceptions import HTTPException
@@ -146,13 +149,47 @@ limit_storage, limits_ready = choose_limit_storage([secret("REDIS_URL"), secret(
 if not limits_ready:
     app.logger.error("No usable Redis address in REDIS_URL or KV_URL, so the API is switched off")
 
+REDIS_IDLE_SECONDS = 10
+
+
+class FreshConnectionPool(ConnectionPool):
+    """Opens a new connection to Redis after a quiet period.
+
+    Vercel pauses servers that nobody uses, and a connection can die meanwhile without the
+    server noticing. Replacing it before anything is sent is always safe. Sending a count again
+    after an error is not: Redis may have counted already, and only its reply was lost.
+    """
+
+    def get_connection(self, *args, **kwargs):
+        connection = super().get_connection(*args, **kwargs)
+        # Real time, because a server's own timers can stand still while it is paused.
+        if time.time() - getattr(connection, "released_at", time.time()) > REDIS_IDLE_SECONDS:
+            try:
+                connection.disconnect()
+                connection.connect()
+            except BaseException:
+                self.release(connection)
+                raise
+        return connection
+
+    def release(self, connection):
+        connection.released_at = time.time()
+        super().release(connection)
+
+
+def redis_options(url):
+    """Return the settings for counting in Redis. Each command is sent once and never repeated."""
+    pool = FreshConnectionPool.from_url(
+        url, socket_connect_timeout=3, socket_timeout=3, retry=Retry(NoBackoff(), 0))
+    return {"key_prefix": "repomatrix", "connection_pool": pool}
+
+
 # If Redis fails, requests must fail too. Falling back to memory or ignoring the error would
 # quietly remove the limits, so both are switched off explicitly.
 limiter = Limiter(
     visitor_address, app=app,
     storage_uri=limit_storage,
-    storage_options={"key_prefix": "repomatrix", "socket_connect_timeout": 3, "socket_timeout": 3}
-    if limit_storage != "memory://" else {},
+    storage_options=redis_options(limit_storage) if limit_storage != "memory://" else {},
     in_memory_fallback_enabled=False,
     swallow_errors=False,
 )
@@ -165,6 +202,9 @@ DAILY_LIMITS = {
     "guide": int(os.getenv("DAILY_GUIDE_LIMIT") or 30),
     "run": int(os.getenv("DAILY_RUN_LIMIT") or 15),
 }
+ANALYSES_PER_VISITOR = 5  # new ones per day, so that one visitor cannot use up the shared total
+VISITOR_LIMIT_MESSAGE = (f"You have used your {ANALYSES_PER_VISITOR} new analyses for today. "
+                         "Recently viewed results still work, or try again tomorrow.")
 DAILY_LIMIT_MESSAGE = ("This demo has reached its daily limit for new requests. "
                        "Recently viewed results still work, or try again tomorrow.")
 
@@ -177,6 +217,20 @@ def use_daily_allowance(kind):
     """
     limit = DAILY_LIMITS[kind]
     return limit > 0 and limiter.limiter.hit(RateLimitItemPerDay(limit), "daily", kind)
+
+
+def use_analysis_allowance():
+    """Count a new analysis for this visitor and for everyone, or refuse it."""
+    total = DAILY_LIMITS["analysis"]
+    # Look first, so that a visitor is not charged when nothing is left for anyone. This is only
+    # a courtesy: the two counts below are what enforces the limits.
+    if total <= 0 or not limiter.limiter.test(RateLimitItemPerDay(total), "daily", "analysis"):
+        raise UserError(DAILY_LIMIT_MESSAGE, 429)
+    # The visitor comes first, so that someone over their own limit cannot use up the total.
+    if not limiter.limiter.hit(RateLimitItemPerDay(ANALYSES_PER_VISITOR), "visitor-analysis", visitor_address()):
+        raise UserError(VISITOR_LIMIT_MESSAGE, 429)
+    if not use_daily_allowance("analysis"):
+        raise UserError(DAILY_LIMIT_MESSAGE, 429)
 
 
 class RecentResults:
@@ -900,8 +954,7 @@ def analyze_commit(url):
         return analysis
 
     commit = load_commit(url)
-    if not use_daily_allowance("analysis"):
-        raise UserError(DAILY_LIMIT_MESSAGE, 429)
+    use_analysis_allowance()
 
     web_evidence = search_web_evidence(commit)
     analysis = {
