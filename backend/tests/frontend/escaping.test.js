@@ -1,5 +1,5 @@
 // Runs the real script from index.html with hostile data and checks the HTML it builds.
-// Run with: node --test frontend/tests/escaping.test.js
+// Run with: node --test backend/tests/frontend/escaping.test.js
 const test = require('node:test');
 const assert = require('node:assert');
 const { loadPage: load } = require('./page');

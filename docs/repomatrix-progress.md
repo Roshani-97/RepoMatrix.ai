@@ -13,7 +13,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 |---|---|---|
 | 1. Works locally | Model replacement, tasks 1 and 2, pytest setup, remove invented stats | COMPLETED (merged in PR #2) |
 | 2. Safe to expose | XSS, false execution success, tasks 8, 12, 13, 14, 16, 18 | COMPLETED (merged in PR #2); tasks 16 and 18 need a production check |
-| 3. Deploy | Tasks 3, 4, 5, 6, 7 | IN PROGRESS: shared secret and 8 threads done on `feature/origin-secret`, waiting for approval to push |
+| 3. Deploy | Tasks 3, 4, 5, 6, 7 | IN PROGRESS: moving to Vercel only. Done on `feature/vercel-deployment`, waiting for approval to push |
 | 4. Finish | Tasks 9, 10, 11, 15, 17, then phases 4 and 5 | NOT STARTED |
 
 ## Phase 1: Make it work and get it live
@@ -22,10 +22,10 @@ deployment, because a public URL lets anyone spend the project's API quota.
 |---|---|---|---|---|
 | 1 | Relative `/api/...` URLs | COMPLETED | `frontend/index.html`, `backend/app.py` | All 3 replaced; test guards against `localhost`; all modes run in the browser. Flask now serves the page at `/` locally |
 | 2 | Pin `requirements.txt` | COMPLETED | `requirements.txt`, `requirements-dev.txt`, `start.bat` | Clean Python 3.12 environment; `pip check` clean; every pin has a Linux wheel. Render must use Python 3.12 (task 3) |
-| 3 | Redeploy backend on Render | BLOCKED | `Procfile`, `.python-version` | Needs approval to push, then Render sign-in. Python 3.12 is pinned; check the version in the build log. `repomatrix-backend.onrender.com` still returned 404 `no-server` on 2026-12-22 |
-| 4 | Point `vercel.json` at the real backend, redeploy | BLOCKED | `frontend/vercel.json`, `frontend/.vercelignore` | Three invalid fields removed; the file now passes the official Vercel schema. The backend URL cannot be confirmed until task 3 creates the service |
+| 3 | Deploy the backend (was Render, now Vercel) | BLOCKED | `backend/vercel.json`, `backend/.python-version` | Needs approval to push, then Vercel and Upstash set up by the owner. A local build with Vercel's own tool succeeded with Python 3.12 |
+| 4 | Deploy the page with the backend | BLOCKED | `backend/public/index.html` | Same project as task 3, so there is no separate backend URL any more |
 | 5 | Test `/api/health` and each mode live | BLOCKED | | Needs tasks 3 and 4 |
-| 6 | Cold-start loading message | NEEDS VERIFICATION | `frontend/index.html`, `frontend/tests/loading.test.js` | Works in the browser with a simulated 12s wake-up. Check against a real Render cold start |
+| 6 | Cold-start loading message | NEEDS VERIFICATION | `backend/public/index.html`, `backend/tests/frontend/loading.test.js` | Reworded: Vercel starts in seconds, not a minute. Check on the live site |
 | 7 | Live link in README, then resume | BLOCKED | | Needs task 5 |
 
 ## Phase 2: Fix the bugs
@@ -45,7 +45,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
-| 16 | Flask-Limiter | NEEDS VERIFICATION | `app.py`, `test_limits.py`, `test_quota.py`, `test_origin_secret.py` | Per visitor: 5 a minute, 20 a day. Together per day: 15 analyses, 30 guides, 15 code runs. Visitors are identified by the address Vercel sends, once the shared secret is confirmed. Check on the live site |
+| 16 | Flask-Limiter | NEEDS VERIFICATION | `app.py`, `test_limits.py`, `test_quota.py`, `test_redis.py`, `test_vercel.py` | Per visitor: 5 a minute, 20 a day. Together per day: 15 analyses, 30 guides, 15 code runs. Counted in Redis; exact with three servers competing. Check on the live site |
 | 17 | Cache repeat commits | COMPLETED | `app.py`, `test_quota.py` | Last 50 results kept in memory for 24 hours. A saved result is only shown after checking that the exact commit is still public in the same repository (`test_cache_privacy.py`). Live: about 4s the first time, about 1s after that |
 | 18 | Restrict CORS | NEEDS VERIFICATION | `app.py`, `test_limits.py` | No other site is allowed by default; `ALLOWED_ORIGINS` adds some. Check in production |
 | 19 | Scan repo and history for tokens | COMPLETED | | 2026-12-22: all blobs in history plus one unreferenced commit scanned; no real secrets found; `.env` never committed |
@@ -54,7 +54,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
-| 20 | pytest suite | IN PROGRESS | `backend/tests/`, `frontend/tests/` | 273 Python tests and 20 JavaScript tests. Still to do: PR and subgroup URLs (task 9) |
+| 20 | pytest suite | IN PROGRESS | `backend/tests/` | 325 Python tests and 20 JavaScript tests. Still to do: PR and subgroup URLs (task 9) |
 | 21 | GitHub Actions | NOT STARTED | | |
 | 22 | Small, clear commits and PRs | IN PROGRESS | | Ongoing practice |
 | 23 | Full README | NOT STARTED | | |
@@ -89,7 +89,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 | XSS: unescaped AI text, errors, URLs; `escapeHtml` ignores quotes | 2 | COMPLETED |
 | Make sure visitors can only reach public repositories | 2 | COMPLETED: private GitHub repos are refused, and GitLab is called without a token |
 | Missing Tavily or Groq key stops the whole app from starting | 2 | COMPLETED |
-| gunicorn's 30s default timeout may kill slow requests | 3 | NEEDS VERIFICATION: 120s, one process, eight threads (with four, slow requests could block Render's health check) |
+| gunicorn's 30s default timeout may kill slow requests | 3 | NOT NEEDED: Vercel runs Flask itself and allows 300s |
 | "Try" links fill in a URL with no commit SHA | 4 | NOT STARTED |
 
 ## Review of PR #2 (2026-12-23)
@@ -106,7 +106,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 | – | High | Saved results stayed visible after a repository became private, was replaced under the same name, or lost the commit (found before pushing the fixes) | COMPLETED |
 | 8 | Medium | Issue finder is slow (task 11) and has no daily total | NOT STARTED |
 | 9 | Medium | GitLab: first 20 files only, subgroups, line counts (tasks 9, 10) | NOT STARTED |
-| 10 | Medium | A slow request can outlast Vercel's 120 seconds | NOT STARTED |
+| 10 | Medium | A slow request can outlast Vercel's 120 seconds | COMPLETED: that limit applied to requests forwarded to Render. Functions may take 300s; the estimated worst case is about 240s |
 | 11–17 | Low | Public-only issue search, clearer search errors, missing authors, settings checks, security headers, E2B in the test network block, videos and "Try" links | NOT STARTED |
 
 ## Deployment status
@@ -117,8 +117,8 @@ Not deployed.
 
 - [x] Review the API credentials
 - [x] Add `E2B_API_KEY` to `backend/.env`
-- [ ] Render and Vercel sign-in, and entering keys there
-- [ ] Generate `ORIGIN_SECRET` and save the same value on Render and Vercel (see the README)
+- [ ] Vercel: import with Root Directory `backend`, add the keys (Production only) and connect Upstash Redis
+- [x] `ORIGIN_SECRET` is not needed when Flask runs on Vercel
 - [ ] Label the evaluation commits
 - [ ] Record the walkthrough video
 
@@ -141,6 +141,11 @@ Not deployed.
 - **2026-12-23:** The backend only accepts API requests that carry a secret Vercel adds (`ORIGIN_SECRET`). On Render it refuses everything if the secret is missing, so a forgotten setting cannot leave it open. New routes are protected by default.
 - **2026-12-23:** The visitor is the first address in `X-Forwarded-For`, read only after the secret is confirmed. Vercel documents overwriting that header and sending it to external backends, and later proxies add to the end. It does not document sending `X-Vercel-Forwarded-For` there, and Cloudflare strips `X-Real-IP`.
 - **2026-12-23:** `vercel.json` uses `routes`, because that is where Vercel documents adding request headers.
+- **2026-12-23:** Hosting moves from Render plus Vercel to Vercel alone, with the standard Flask setup. Vercel Services would have kept the folders unchanged, but it is in Beta, and one page does not need separate builds. This replaces the `routes` decision above.
+- **2026-12-23:** Usage is counted in Redis, because Vercel can run several servers. Redis adds and checks in one step. If it is missing or fails, the API is off; it never falls back to memory. This replaces the in-memory decision above. Remembered results stay in memory.
+- **2026-12-23:** Secrets, including the Redis address, are only read in production or when started locally with `python app.py`. Preview deployments therefore cannot spend the quotas.
+- **2026-12-23:** On Vercel the visitor is `REMOTE_ADDR`. Vercel's Python runtime lets a header named `X_Forwarded_For` overwrite `X-Forwarded-For`, but not `REMOTE_ADDR`.
+- **2026-12-23:** The `ORIGIN_SECRET` check stays in the code but is not used on Vercel, where the backend has no second public address.
 
 ## Changelog
 
@@ -184,3 +189,10 @@ Before deployment:
 - Added a shared secret so that the Render address cannot be used directly, and removed `TRUSTED_PROXY_COUNT`.
 - Counted requests by the visitor address that Vercel sends.
 - Raised gunicorn to eight threads.
+
+Moving to Vercel:
+
+- Moved the page to `backend/public/` and the page tests to `backend/tests/frontend/`.
+- Counted usage in Redis and switched the API off when it cannot be counted.
+- Kept all secrets out of preview deployments.
+- Removed gunicorn, the `Procfile` and the forwarding to Render.

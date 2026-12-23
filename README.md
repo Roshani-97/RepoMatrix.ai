@@ -23,7 +23,7 @@ python app.py
 ```
 
 Then open http://localhost:5000. Flask serves the frontend too, so there is nothing else
-to start. Opening `frontend/index.html` directly as a file does not work, because the page
+to start. Opening `backend/public/index.html` directly as a file does not work, because the page
 calls the API with relative URLs. On Windows, `start.bat` does all of these steps.
 
 ### Tests
@@ -32,60 +32,37 @@ calls the API with relative URLs. On Windows, `start.bat` does all of these step
 cd backend
 pip install -r requirements-dev.txt
 pytest
-cd ..
-node --test "frontend/tests/*.test.js"
+node --test "tests/frontend/*.test.js"
 ```
 
 The tests use dummy keys and never call the real services, so they cost nothing to run.
 
-## Deployment
+## Deployment (Vercel)
 
-### Backend - Render
+The page and the Flask backend are one Vercel project, using Vercel's standard Flask setup:
 
-1. Create a new Web Service on [Render](https://render.com)
-2. Connect your GitHub repository
-3. Set:
-   - **Root Directory**: `backend`
-   - **Build Command**: `pip install -r requirements.txt`
-   - **Start Command**: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 120`
-4. Add environment variables:
-   - `GITHUB_TOKEN`
+- `backend/public/index.html` is served as a static file.
+- Every other address goes to Flask in `backend/app.py`.
+
+1. Import the repository on [Vercel](https://vercel.com/new) and set **Root Directory** to `backend`.
+   Vercel then finds Flask, `requirements.txt` and `.python-version` by itself.
+2. Before deploying, add these environment variables as type **Secret**, for **Production only**:
    - `GROQ_API_KEY`
+   - `GITHUB_TOKEN` (a classic token without any scopes)
    - `TAVILY_API_KEY`
-   - `E2B_API_KEY` (optional, for code execution)
-   - `ORIGIN_SECRET` (see [Shared secret](#shared-secret))
-5. Set the **Health Check Path** to `/api/health`
+   - `E2B_API_KEY` (optional, for running code)
+3. Add **Upstash Redis** (free plan) from Vercel's Marketplace, also for Production only and in the
+   same region as the functions. It adds `REDIS_URL` or `KV_URL`, which must start with `rediss://`.
+4. Redeploy, because changes to variables only apply to new deployments.
 
-Render reads the Python version from `.python-version`. The other optional settings are
-described in `backend/.env.example`.
+The API stays switched off until Redis is connected. Preview deployments show the page, but their
+API is always off, so they cannot use the production quotas.
 
-### Frontend - Vercel
+### Running the backend somewhere else
 
-1. Create a new project on [Vercel](https://vercel.com)
-2. Import your repository
-3. Set:
-   - **Framework Preset**: `Other`
-   - **Root Directory**: `frontend`
-   - **Build Command**: (leave empty)
-   - **Output Directory**: (leave empty)
-4. Check that `dest` in `frontend/vercel.json` is your own Render URL. Vercel uses it
-   to forward `/api` requests to the backend.
-5. Add the environment variable `ORIGIN_SECRET`, with the same value as on Render
-
-### Shared secret
-
-The Render address is public, so the backend only accepts API requests that carry a secret
-header, `X-Origin-Secret`. Vercel adds it on its servers, so browsers never see it. Only
-`/api/health` works without it, for Render's health check.
-
-Generate a value and copy it to the clipboard without showing it (PowerShell):
-
-```powershell
-python -c "import secrets; print(secrets.token_hex(32))" | Set-Clipboard
-```
-
-Save it as `ORIGIN_SECRET` on Render and on Vercel, and nowhere else. On Render, the backend
-refuses all API requests until it is set. To change it, update both and redeploy both.
+If Flask runs on another host and Vercel forwards requests to it, that host has its own public
+address. Set the same `ORIGIN_SECRET` on both, and let Vercel add it as the `X-Origin-Secret`
+header. On Render the backend refuses API requests without it. Leave it unset for the setup above.
 
 ## API Endpoints
 
@@ -121,9 +98,16 @@ The defaults keep the app inside the free Groq and Tavily plans:
   nothing if it cannot check.
 - Very large commits are shortened, and the page says so.
 
-The counts and remembered results are kept in memory. They are lost when the server restarts,
-and Render's free plan restarts it after 15 idle minutes. The daily numbers are therefore a
-strong brake, not a guarantee. The quotas set by Groq, Tavily and E2B are the final limit.
+The counts are kept in Redis, so they are shared by all servers and survive restarts and
+deployments. If Redis cannot be reached, requests are refused instead of running uncounted.
+Visitors' IP addresses are stored there for up to a day, only for counting. When running locally
+without Redis, counts are kept in memory.
+
+Remembered results stay in each server's memory. A server that has not seen a commit analyzes it
+again, which counts towards the daily total.
+
+Upstash's free plan allows 500,000 commands a month. An analysis uses 3, a repeat 2 and a blocked
+request 1. If that ever runs out, the API is refused until the next month.
 
 ## Tech Stack
 
@@ -131,4 +115,6 @@ strong brake, not a guarantee. The quotas set by Groq, Tavily and E2B are the fi
 - **Backend**: Python, Flask
 - **AI**: Groq (`openai/gpt-oss-120b` by default, set with `GROQ_MODEL`)
 - **Search**: Tavily API
+- **Usage limits**: Redis (Upstash)
+- **Hosting**: Vercel
 - **Code Execution**: E2B Sandbox

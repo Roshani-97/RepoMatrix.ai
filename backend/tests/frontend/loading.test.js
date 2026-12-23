@@ -1,5 +1,5 @@
-// Checks the message shown while Render's free server wakes up.
-// Run with: node --test frontend/tests/loading.test.js
+// Checks the message shown while the server starts up.
+// Run with: node --test backend/tests/frontend/loading.test.js
 const test = require('node:test');
 const assert = require('node:assert');
 const { loadPage } = require('./page');
@@ -26,7 +26,7 @@ test('every mode explains the wait while the server is asleep', async () => {
     page[run]();
     assert.strictEqual(text('wakeNotice'), '', 'not shown straight away');
     runTimers(timers, 4000);
-    assert.match(text('wakeNotice'), /waking up.*about a minute/i);
+    assert.match(text('wakeNotice'), /starting up.*few seconds/i);
   }
 });
 

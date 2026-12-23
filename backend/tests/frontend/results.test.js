@@ -1,5 +1,5 @@
 // Checks that the results page is honest about what the server did and did not find.
-// Run with: node --test frontend/tests/results.test.js
+// Run with: node --test backend/tests/frontend/results.test.js
 const test = require('node:test');
 const assert = require('node:assert');
 const { loadPage } = require('./page');

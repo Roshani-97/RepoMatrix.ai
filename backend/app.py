@@ -7,6 +7,7 @@ from collections import OrderedDict
 from dotenv import load_dotenv
 from groq import Groq, GroqError, RateLimitError
 from limits import RateLimitItemPerDay
+from redis.exceptions import RedisError
 from tavily import TavilyClient
 from urllib.parse import urlparse
 from werkzeug.exceptions import HTTPException
@@ -21,17 +22,35 @@ import threading
 import time
 import requests
 
-FRONTEND_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend")
+PUBLIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "public")
 
 load_dotenv()
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024  # request bodies only hold a URL or two
 
-github_token = os.getenv("GITHUB_TOKEN")
-groq_key = os.getenv("GROQ_API_KEY")
-tavily_key = os.getenv("TAVILY_API_KEY")
-e2b_key = os.getenv("E2B_API_KEY")
+# ── Where is this running? ──
+running_locally = __name__ == "__main__"  # started with "python app.py"; servers import the file
+vercel_env = os.getenv("VERCEL_ENV")  # set by Vercel: production, preview or development
+on_vercel = bool(vercel_env)
+on_render = bool(os.getenv("RENDER"))  # set by Render
+
+
+def secret(name):
+    """Read a secret, but only where it may be used.
+
+    Vercel makes a preview deployment for every branch. Previews must not spend the production
+    quotas, so they get no secrets even if someone adds them there by mistake.
+    """
+    if running_locally or on_render or vercel_env == "production":
+        return os.getenv(name) or None
+    return None
+
+
+github_token = secret("GITHUB_TOKEN")
+groq_key = secret("GROQ_API_KEY")
+tavily_key = secret("TAVILY_API_KEY")
+e2b_key = secret("E2B_API_KEY")
 
 # Groq retires models regularly, so the model is configuration, not code.
 groq_model = os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b"
@@ -42,8 +61,7 @@ groq_reasoning_effort = os.getenv("GROQ_REASONING_EFFORT", "low")
 def allow_origins(flask_app, origins):
     """Let the listed websites call the API from a browser. Everyone else is refused.
 
-    Usually nothing needs listing: the page and the API share one address, both locally
-    (Flask serves both) and in production (Vercel forwards /api).
+    Usually nothing needs listing, because the page and the API share one address.
     """
     allowed = [origin.strip() for origin in origins.split(",") if origin.strip()]
     if allowed:
@@ -52,15 +70,14 @@ def allow_origins(flask_app, origins):
 
 allow_origins(app, os.getenv("ALLOWED_ORIGINS") or "")
 
-# In production, visitors reach this server through Vercel, which adds a secret header to every
-# request it forwards. Without that check, anyone could call the Render address directly and
-# claim to be any visitor.
+# Needed only if this server runs somewhere else and Vercel forwards requests to it, as in the
+# earlier Render setup. Its own address would be public, so Vercel then proves itself with a
+# secret header. When Flask runs on Vercel there is no second address, and this stays unset.
 origin_secret = (os.getenv("ORIGIN_SECRET") or "").strip()
-on_render = bool(os.getenv("RENDER"))  # Render always sets this
 if on_render and not origin_secret:
     app.logger.error("ORIGIN_SECRET is not set, so every API request will be refused")
 
-# Render's health check cannot send the secret, and the page itself contains nothing private.
+# A host's health check cannot send the secret, and the page itself contains nothing private.
 PUBLIC_ENDPOINTS = ("health", "frontend")
 
 
@@ -83,22 +100,49 @@ def require_vercel():
 
 def visitor_address():
     """Return the address whose requests are counted together."""
-    if not request_state.get("from_vercel"):
+    if on_vercel:
+        # Vercel sets REMOTE_ADDR to the visitor. Do not read X-Forwarded-For here: Vercel's
+        # Python runtime lets a visitor's X_Forwarded_For (underscores) overwrite it.
+        address = request.remote_addr or ""
+    elif request_state.get("from_vercel"):
+        # Vercel replaces X-Forwarded-For with the visitor's address, and each proxy after it
+        # adds an address to the end. So the first entry is the visitor. This is only safe
+        # because the secret has proved that Vercel wrote it.
+        address = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    else:
         return get_remote_address()
-    # Vercel replaces X-Forwarded-For with the visitor's address, and each proxy after it adds
-    # an address to the end. So the first entry is the visitor. This is only safe because the
-    # secret has proved that Vercel wrote it: anyone else could put any address there.
-    first = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
     try:
-        return str(ipaddress.ip_address(first))
+        return str(ipaddress.ip_address(address))
     except ValueError:
         app.logger.warning("Vercel sent no usable visitor address")
         return "unknown visitor"
 
 
-# Counts live in memory, so they are only right with a single server process (see Procfile)
-# and start again when the server restarts. On Render's free plan that includes waking up.
-limiter = Limiter(visitor_address, app=app, storage_uri="memory://")
+# Vercel can run several copies of this server, so they count together in Redis. Counting in
+# memory would give every copy its own limits.
+def choose_limit_storage(url, local):
+    """Return where to count, and whether that is good enough to allow any work."""
+    parsed = urlparse(url or "")
+    encrypted = parsed.scheme == "rediss"
+    if encrypted or (parsed.scheme == "redis" and parsed.hostname in ("localhost", "127.0.0.1")):
+        return url, True
+    return "memory://", local and not url
+
+
+limit_storage, limits_ready = choose_limit_storage(secret("REDIS_URL") or secret("KV_URL"), running_locally)
+if not limits_ready:
+    app.logger.error("REDIS_URL is missing or not a rediss:// address here, so the API is switched off")
+
+# If Redis fails, requests must fail too. Falling back to memory or ignoring the error would
+# quietly remove the limits, so both are switched off explicitly.
+limiter = Limiter(
+    visitor_address, app=app,
+    storage_uri=limit_storage,
+    storage_options={"key_prefix": "repomatrix", "socket_connect_timeout": 3, "socket_timeout": 3}
+    if limit_storage != "memory://" else {},
+    in_memory_fallback_enabled=False,
+    swallow_errors=False,
+)
 visitor_limit = limiter.shared_limit("5 per minute; 20 per day", scope="paid")
 
 # How much new work to do per day for all visitors together. The defaults fit the free plans:
@@ -113,7 +157,11 @@ DAILY_LIMIT_MESSAGE = ("This demo has reached its daily limit for new requests. 
 
 
 def use_daily_allowance(kind):
-    """Count one piece of new work. Returns False if today's allowance is used up."""
+    """Count one piece of new work. Returns False if today's allowance is used up.
+
+    Redis adds and answers in one step, so servers asking at the same moment cannot both get
+    the last piece. If Redis cannot answer, this raises an error and the work does not start.
+    """
     limit = DAILY_LIMITS[kind]
     return limit > 0 and limiter.limiter.hit(RateLimitItemPerDay(limit), "daily", kind)
 
@@ -122,7 +170,8 @@ class RecentResults:
     """Remembers results so that repeat requests cost nothing.
 
     A commit never changes, but it can stop being public. Before showing a saved result, check
-    that its commit can still be read (see is_still_public). Lost when the server restarts.
+    that its commit can still be read (see is_still_public). Each server remembers its own
+    results and loses them when it stops, which only costs some of the daily allowance.
     """
 
     def __init__(self, size, seconds):
@@ -172,6 +221,7 @@ g = Github(auth=Auth.Token(github_token) if github_token else None, timeout=HTTP
 groq_client = Groq(api_key=groq_key, timeout=AI_TIMEOUT, max_retries=AI_RETRIES) if groq_key else None
 tavily_client = TavilyClient(api_key=tavily_key) if tavily_key else None
 
+LIMITS_UNAVAILABLE = "This service is switched off at the moment. Please try again later."
 NOT_FOUND = "Not found. Check the URL, and note that private repositories are not supported."
 
 
@@ -192,6 +242,13 @@ def handle_user_error(error):
     return error_response(str(error), error.status)
 
 
+@app.before_request
+def require_limits():
+    """Refuse API requests if they could not be counted. Runs after require_vercel."""
+    if not limits_ready and request.endpoint not in PUBLIC_ENDPOINTS:
+        raise UserError(LIMITS_UNAVAILABLE, 503)
+
+
 @app.errorhandler(HTTPException)
 def handle_http_error(error):
     if error.code == 429:
@@ -204,6 +261,8 @@ def handle_unexpected_error(error):
     """Log the real error for us; show the visitor something that reveals no internals."""
     app.logger.error("Request to %s failed", request.path, exc_info=error)
 
+    if isinstance(error, RedisError):
+        return error_response(LIMITS_UNAVAILABLE, 503)
     if isinstance(error, RateLimitExceededException):
         return error_response("GitHub's request limit has been reached. Please try again later.", 503)
     if isinstance(error, GithubException):
@@ -792,11 +851,11 @@ Write exactly 1 sentence with the most important thing a beginner must know abou
     return sections
 
 
-# ── Frontend (local development; Vercel serves it in production) ──
+# ── Page (local development; Vercel serves public/ itself) ──
 
 @app.route("/", methods=["GET"])
 def frontend():
-    return send_from_directory(FRONTEND_DIR, "index.html")
+    return send_from_directory(PUBLIC_DIR, "index.html")
 
 
 # ── API Routes ──

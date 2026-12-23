@@ -1,2 +1,6 @@
 -r requirements.txt
 pytest==9.2.0
+# A stand-in for Redis, so that tests need no server.
+fakeredis[lua]==2.42.0
+lupa==2.9
+sortedcontainers==2.4.0
