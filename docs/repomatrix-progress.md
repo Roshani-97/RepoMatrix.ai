@@ -13,7 +13,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 |---|---|---|
 | 1. Works locally | Model replacement, tasks 1 and 2, pytest setup, remove invented stats | COMPLETED (merged in PR #2) |
 | 2. Safe to expose | XSS, false execution success, tasks 8, 12, 13, 14, 16, 18 | COMPLETED (merged in PR #2); tasks 16 and 18 need a production check |
-| 3. Deploy | Tasks 3, 4, 5, 6, 7 | IN PROGRESS: Vercel only. The code is on `feature/vercel-deployment`, waiting for review and merge |
+| 3. Deploy | Tasks 3, 4, 5, 6, 7 | IN PROGRESS: Vercel only. The code is merged (PR #4). Limit improvements are on `fix/visitor-analysis-limit`, waiting for approval to push |
 | 4. Finish | Tasks 9, 10, 11, 15, 17, then phases 4 and 5 | NOT STARTED |
 
 ## Phase 1: Make it work and get it live
@@ -22,7 +22,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 |---|---|---|---|---|
 | 1 | Relative `/api/...` URLs | COMPLETED | `backend/public/index.html`, `backend/app.py` | All 3 replaced; test guards against `localhost`; all modes run in the browser. Flask now serves the page at `/` locally |
 | 2 | Pin `requirements.txt` | COMPLETED | `requirements.txt`, `requirements-dev.txt`, `start.bat` | Clean Python 3.12 environment; `pip check` clean; every pin has a Linux wheel. Vercel reads the version from `backend/.python-version` |
-| 3 | Deploy the backend on Vercel | BLOCKED | `backend/vercel.json`, `backend/.python-version` | Needs the merge, then Vercel and Upstash set up by the owner. A local build with Vercel's own tool succeeded with Python 3.12 |
+| 3 | Deploy the backend on Vercel | BLOCKED | `backend/vercel.json`, `backend/.python-version` | Needs Vercel and Upstash set up by the owner, then live checks. A local build with Vercel's own tool succeeded with Python 3.12 |
 | 4 | Deploy the page with the backend | BLOCKED | `backend/public/index.html` | Same project as task 3, so there is no separate backend URL any more |
 | 5 | Test `/api/health` and each mode live | BLOCKED | | Needs tasks 3 and 4 |
 | 6 | Cold-start loading message | NEEDS VERIFICATION | `backend/public/index.html`, `backend/tests/frontend/loading.test.js` | Reworded: Vercel starts in seconds, not a minute. Check on the live site |
@@ -45,7 +45,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
-| 16 | Flask-Limiter | NEEDS VERIFICATION | `app.py`, `test_limits.py`, `test_quota.py`, `test_redis.py`, `test_vercel.py` | Per visitor: 5 a minute, 20 a day. Together per day: 15 analyses, 30 guides, 15 code runs. Counted in Redis; exact with three servers competing. Check on the live site |
+| 16 | Flask-Limiter | NEEDS VERIFICATION | `app.py`, `test_limits.py`, `test_quota.py`, `test_redis.py`, `test_vercel.py` | Per visitor: 5 a minute, 20 a day, of which 5 can be new analyses. Together per day: 15 analyses, 30 guides, 15 code runs. Counted in Redis; exact with three servers competing. Check on the live site |
 | 17 | Cache repeat commits | COMPLETED | `app.py`, `test_quota.py` | Last 50 results kept in memory for 24 hours. A saved result is only shown after checking that the exact commit is still public in the same repository (`test_cache_privacy.py`). Live: about 4s the first time, about 1s after that |
 | 18 | Restrict CORS | NEEDS VERIFICATION | `app.py`, `test_limits.py` | No other site is allowed by default; `ALLOWED_ORIGINS` adds some. Check in production |
 | 19 | Scan repo and history for tokens | COMPLETED | | 2026-12-22: all blobs in history plus one unreferenced commit scanned; no real secrets found; `.env` never committed |
@@ -54,7 +54,7 @@ deployment, because a public URL lets anyone spend the project's API quota.
 
 | # | Task | Status | Files | Verification / notes |
 |---|---|---|---|---|
-| 20 | pytest suite | IN PROGRESS | `backend/tests/` | 340 Python tests and 20 JavaScript tests. Still to do: PR and subgroup URLs (task 9) |
+| 20 | pytest suite | IN PROGRESS | `backend/tests/` | 354 Python tests and 20 JavaScript tests. Still to do: PR and subgroup URLs (task 9) |
 | 21 | GitHub Actions | NOT STARTED | | |
 | 22 | Small, clear commits and PRs | IN PROGRESS | | Ongoing practice |
 | 23 | Full README | NOT STARTED | | |
@@ -144,6 +144,8 @@ Not deployed.
 - **2026-12-23:** Hosting moves from Render plus Vercel to Vercel alone, with the standard Flask setup. Vercel Services would have kept the folders unchanged, but it is in Beta, and one page does not need separate builds. This replaces the `routes` decision above.
 - **2026-12-23:** Usage is counted in Redis, because Vercel can run several servers. Redis adds and checks in one step. If it is missing or fails, the API is off; it never falls back to memory. This replaces the in-memory decision above. Remembered results stay in memory.
 - **2026-12-23:** Redis connections are always encrypted, and the server's certificate is checked. Upstash requires this. An Upstash address given as `redis://` is upgraded to `rediss://`; other unencrypted addresses are refused.
+- **2026-12-23:** Each visitor gets 5 of the 15 daily analyses, because one visitor could use them all. The visitor is counted before the total, so someone over their own limit cannot use up the total.
+- **2026-12-23:** A Redis connection that was idle for 10 seconds is replaced before use. Counts are never sent twice: after a lost reply, Redis may have counted already, so that request fails instead.
 - **2026-12-23:** Secrets, including the Redis address, are only read in production or when started locally with `python app.py`. Preview deployments therefore cannot spend the quotas.
 - **2026-12-23:** On Vercel the visitor is `REMOTE_ADDR`. Vercel's Python runtime lets a header named `X_Forwarded_For` overwrite `X-Forwarded-For`, but not `REMOTE_ADDR`.
 - **2026-12-23:** The `ORIGIN_SECRET` check stays in the code but is not used on Vercel, where the backend has no second public address.
@@ -199,3 +201,4 @@ Moving to Vercel:
 - Removed gunicorn, the `Procfile` and the forwarding to Render.
 - Explained in the README what the backend needs outside Vercel, and removed outdated Render notes from this tracker.
 - Accepted both ways Upstash addresses can be written, always encrypted, and kept malformed addresses out of the logs.
+- Limited each visitor to 5 new analyses a day, and replaced idle Redis connections before using them.
